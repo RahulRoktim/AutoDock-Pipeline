@@ -1,0 +1,75 @@
+name: autodock_pipeline
+
+channels:
+  - conda-forge
+  - defaults
+
+dependencies:
+
+  # ==================================================
+  # Python
+  # ==================================================
+
+  - python=3.11
+
+  # ==================================================
+  # Scientific Computing
+  # ==================================================
+
+  - numpy
+  - scipy
+  - pandas
+  - matplotlib
+
+  # ==================================================
+  # Chemistry
+  # ==================================================
+
+  - rdkit
+  - openbabel
+  - biopython
+
+  # ==================================================
+  # Utilities
+  # ==================================================
+
+  - pyyaml
+  - requests
+  - tqdm
+  - joblib
+  - networkx
+  - psutil
+
+  # ==================================================
+  # Excel
+  # ==================================================
+
+  - openpyxl
+  - xlsxwriter
+
+  # ==================================================
+  # Development
+  # ==================================================
+
+  - pytest
+  - pip
+
+  - pip:
+
+      # Chemistry
+      - meeko
+      - gemmi
+      - pubchempy
+
+      # Reporting
+      - jinja2
+
+      # Machine Learning
+      - scikit-learn
+
+      # Visualization
+      - plotly
+
+      # Development
+      - black
+      - ruff

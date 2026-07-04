@@ -1,0 +1,22 @@
+tools:
+
+  vina:
+    executable: tools/AutoDockVina/vina.exe
+    version: 1.2.7
+
+  meeko:
+    receptor_command: mk_prepare_receptor
+    ligand_command: mk_prepare_ligand
+
+  p2rank:
+    executable: tools/p2rank/prank.bat
+    java_required: true
+
+  python:
+    executable: python
+
+  openbabel:
+    executable: obabel
+
+  rdkit:
+    enabled: true

@@ -1,0 +1,107 @@
+project:
+  name: AutoDock Pipeline
+  version: 5.0
+  author: Rahul
+  mode: production
+
+paths:
+
+  protein: data/proteins/receptor.pdb
+  ligands: data/ligands/ligands.sdf
+
+  prepared: output/prepared
+  pdbqt: output/pdbqt
+  docking: output/docking
+  poses: output/poses
+  interactions: output/interactions
+  reports: output/reports
+  figures: output/figures
+  logs: output/logs
+  cache: output/cache
+
+tools:
+
+  vina:
+    executable: C:/DRUG DESIGN PROJECTS/AutoDock_Pipeline/tools/AutoDockVina/vina.exe
+
+  meeko:
+    receptor_command: mk_prepare_receptor
+    ligand_command: mk_prepare_ligand
+
+  p2rank:
+    executable: C:/DRUG DESIGN PROJECTS/AutoDock_Pipeline/tools/p2rank/prank.bat
+
+protein:
+
+  prepare: true
+  remove_water: true
+  allow_bad_residues: true
+  default_altloc: A
+
+ligands:
+
+  source: sdf
+  add_hydrogen: true
+  prepare: true
+
+pocket_detection:
+
+  enabled: true
+  engine: p2rank
+  top_n: 1
+
+docking:
+
+  engine: vina
+
+  cpu: 4
+
+  exhaustiveness: 16
+
+  num_modes: 20
+
+  energy_range: 5
+
+  seed: 42
+
+parallel:
+
+  enabled: true
+
+  workers: 4
+
+analysis:
+
+  calculate_statistics: true
+
+  calculate_ligand_efficiency: true
+
+  interaction_analysis: true
+
+reporting:
+
+  excel: true
+
+  csv: true
+
+  json: true
+
+  html: true
+
+logging:
+
+  level: INFO
+
+  save_log: true
+
+checkpoint:
+
+  enabled: true
+
+  resume: true
+
+cache:
+
+  enabled: true
+
+  overwrite: false

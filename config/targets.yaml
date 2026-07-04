@@ -1,0 +1,87 @@
+targets:
+
+  default:
+
+    name: EGFR
+
+    protein: data/proteins/receptor.pdb
+
+    ligands: data/ligands/ligands.sdf
+
+    pocket_detection: true
+
+    pocket: auto
+
+    docking:
+
+      exhaustiveness: 16
+
+      cpu: 4
+
+      num_modes: 20
+
+      energy_range: 5
+
+      seed: 42
+
+      scoring: vina
+
+  projects:
+
+    - name: EGFR
+
+      enabled: true
+
+      protein: data/proteins/receptor.pdb
+
+      ligands: data/ligands/ligands.sdf
+
+    - name: HER2
+
+      enabled: false
+
+      protein: data/proteins/her2.pdb
+
+      ligands: data/ligands/her2.sdf
+
+    - name: PI3K
+
+      enabled: false
+
+      protein: data/proteins/pi3k.pdb
+
+      ligands: data/ligands/pi3k.sdf
+
+    - name: BCL2
+
+      enabled: false
+
+      protein: data/proteins/bcl2.pdb
+
+      ligands: data/ligands/bcl2.sdf
+
+workflow:
+
+  prepare_protein: true
+
+  detect_pocket: true
+
+  prepare_ligands: true
+
+  dock: true
+
+  analyze: true
+
+  report: true
+
+resume:
+
+  enabled: true
+
+  checkpoint: true
+
+batch:
+
+  enabled: false
+
+  max_targets: 1
