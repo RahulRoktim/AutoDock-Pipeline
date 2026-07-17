@@ -34,7 +34,7 @@ way that structure is reproducible and consistently protonated.
 
 from pathlib import Path
 
-from rdkit import Chem
+from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
@@ -70,12 +70,18 @@ class LigandStandardizer:
         """Return the protonation state(s) for the configured pH."""
         if not self.protonate_enabled:
             return [smiles]
+        # Dimorphite-DL probes candidate protomers, some of which RDKit rejects
+        # (noisy but harmless "Explicit valence" errors). Silence them around
+        # this call only, then restore logging.
+        RDLogger.DisableLog("rdApp.error")
         try:
             states = list(
                 protonate_smiles(smiles, ph_min=self.ph, ph_max=self.ph)
             )
         except Exception:
             states = []
+        finally:
+            RDLogger.EnableLog("rdApp.error")
         if not states:
             return [smiles]
         return states if self.enumerate_protomers else states[:1]

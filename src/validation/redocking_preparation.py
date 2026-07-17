@@ -19,9 +19,15 @@ import subprocess
 from pathlib import Path
 
 from rdkit import Chem
+from rdkit.Chem import AllChem
 
 
 class RedockingPreparation:
+
+    #: RCSB idealized chemical-component template (has correct bond orders)
+    CCD_TEMPLATE_URL = (
+        "https://files.rcsb.org/ligands/download/{code}_ideal.sdf"
+    )
 
     def __init__(
         self,
@@ -171,24 +177,108 @@ class RedockingPreparation:
             if atom.GetAtomicNum() == 1
         )
 
+    @staticmethod
+    def _component_code_from_pdb(reference_pdb):
+        """Read the 3-letter CCD component code (HETATM residue name)."""
+        with open(reference_pdb, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if line.startswith(("HETATM", "ATOM")):
+                    code = line[17:20].strip()
+                    if code:
+                        return code
+        return None
+
+    def _fetch_ccd_template(self, code):
+        """Fetch the idealized CCD template (correct bond orders) from RCSB."""
+        import requests
+
+        url = self.CCD_TEMPLATE_URL.format(code=code)
+        response = requests.get(url, timeout=30)
+        response.raise_for_status()
+        template = Chem.MolFromMolBlock(response.text, sanitize=True)
+        if template is None:
+            raise RuntimeError(f"Could not parse CCD template for {code}")
+        return Chem.RemoveHs(template)
+
+    def _read_reference_molecule(self, reference_pdb):
+        """Read the reference ligand with *correct* bond orders.
+
+        A PDB stores no bond orders, so ``Chem.MolFromPDBFile`` alone
+        mis-perceives chemistry (e.g. sulfonyl ``S(=O)(=O)`` becomes
+        ``S(O)(O)``), which silently invalidates redocking. We therefore assign
+        bond orders from the authoritative RCSB CCD template, matched by the
+        ligand's component code. If the template cannot be fetched or applied,
+        we fall back to raw perception and flag the result as lower-confidence
+        so the run still completes.
+        """
+        code = self._component_code_from_pdb(reference_pdb)
+
+        heavy = Chem.MolFromPDBFile(
+            str(reference_pdb),
+            sanitize=False,
+            removeHs=True,
+            proximityBonding=True,
+        )
+        if heavy is None:
+            raise RuntimeError(
+                "RDKit could not parse the extracted crystallographic "
+                "reference ligand PDB."
+            )
+
+        if code:
+            try:
+                template = self._fetch_ccd_template(code)
+                fixed = AllChem.AssignBondOrdersFromTemplate(template, heavy)
+                Chem.SanitizeMol(fixed)
+                return fixed, {
+                    "bond_orders": "ccd_template",
+                    "component_code": code,
+                }
+            except Exception as error:
+                warning = (
+                    f"CCD template bond assignment failed for {code} "
+                    f"({type(error).__name__}); redocking reference chemistry "
+                    "may be unreliable."
+                )
+        else:
+            warning = (
+                "No component code found in the reference PDB; redocking "
+                "reference chemistry may be unreliable."
+            )
+
+        fallback = Chem.MolFromPDBFile(
+            str(reference_pdb), sanitize=True, removeHs=True
+        )
+        if fallback is None:
+            Chem.SanitizeMol(heavy, catchErrors=True)
+            fallback = heavy
+        return fallback, {
+            "bond_orders": "pdb_perception_fallback",
+            "component_code": code,
+            "warning": warning,
+        }
+
     def _build_reference_sdf(
         self,
         reference_pdb,
     ):
 
-        molecule = Chem.MolFromPDBFile(
-            str(reference_pdb),
-            sanitize=True,
-            removeHs=False,
+        molecule, bond_provenance = (
+            self._read_reference_molecule(reference_pdb)
         )
+        self.bond_provenance = bond_provenance
 
-        if molecule is None:
-
-            raise RuntimeError(
-                "RDKit could not parse the "
-                "extracted crystallographic "
-                "reference ligand PDB."
+        print(
+            "Reference bond orders: "
+            f"{bond_provenance['bond_orders']}"
+            + (
+                f" (component {bond_provenance['component_code']})"
+                if bond_provenance.get("component_code")
+                else ""
             )
+        )
+        if bond_provenance.get("warning"):
+            print(f"  WARNING: {bond_provenance['warning']}")
 
         if molecule.GetNumConformers() == 0:
 

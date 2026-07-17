@@ -299,14 +299,12 @@ class InteractionReport:
                 label
             )
 
-            values.append(
-                int(
-                    result.get(
-                        field,
-                        0,
-                    )
-                )
-            )
+            value = result.get(field, 0)
+            # Interaction fields are stored as lists of interaction records;
+            # the chart needs the per-type count, so use the list length.
+            if isinstance(value, list):
+                value = len(value)
+            values.append(int(value))
 
         svg_path = (
             self.figures_dir

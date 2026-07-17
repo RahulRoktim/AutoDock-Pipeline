@@ -18,6 +18,8 @@ meeko>=0.7.1
 gemmi>=0.7.3
 openbabel-wheel>=3.1.1
 dimorphite-dl>=2.0.0        # pH-based ligand protonation (audit finding 3.1)
+prolif>=2.0.0              # protein-ligand interaction fingerprints
+MDAnalysis>=2.7.0          # structure/trajectory backend used by ProLIF
 
 # ==========================================
 # Biology
@@ -47,6 +49,7 @@ joblib>=1.4.2
 openpyxl>=3.1.5
 xlsxwriter>=3.2.2
 jinja2>=3.1.6
+reportlab>=4.0.0           # PDF interaction reports
 
 # ==========================================
 # Visualization

@@ -1,20 +1,25 @@
+# PubChem CIDs to screen - one per line. Lines starting with # are ignored.
+# Trimmed for fast test runs; uncomment the block below for the full set.
+
+216239
 42611257
 44462760
-50922675
-89655386
-216239
-5284616
-5329102
-11707110
-16222096
-10288191
-10127622
-11364421
-160355
 2244
-3672
-3033
-702
-962
-5793
-5957
+
+# --- full set (remove the leading # to re-enable) ---
+#5284616     # note: intermittently errors/hangs in Vina - investigate separately
+#50922675
+#89655386
+#5329102
+#11707110
+#16222096
+#10288191
+#10127622
+#11364421
+#160355
+#3672
+#3033
+#702
+#962
+#5793
+#5957

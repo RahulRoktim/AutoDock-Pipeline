@@ -59,6 +59,13 @@ class BatchDocking:
             else 1
         )
 
+        # Hard wall-clock limit per ligand so a single pathological input can
+        # never hang the whole screen. On timeout the ligand is failed and the
+        # batch continues.
+        self.timeout = int(
+            (config.get("docking", {}) or {}).get("timeout_seconds", 600)
+        )
+
     def _build_command(self, ligand, output_pose):
         """Build the production Vina command via the shared engine.
 
@@ -192,12 +199,29 @@ class BatchDocking:
             output_pose=output_pose,
         )
 
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=self.timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "status": "FAILED",
+                "ligand": ligand.name,
+                "ligand_path": str(ligand),
+                "pose": None,
+                "return_code": None,
+                "failure_type": "VINA_TIMEOUT",
+                "atom_types": atom_types,
+                "stdout": "",
+                "stderr": (
+                    f"Vina exceeded the {self.timeout}s per-ligand timeout "
+                    "and was terminated."
+                ),
+            }
 
         if result.returncode != 0:
 

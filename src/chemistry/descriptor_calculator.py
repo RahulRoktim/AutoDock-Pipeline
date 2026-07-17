@@ -99,6 +99,11 @@ class DescriptorCalculator:
         for record in results:
             name = record.get("ligand")
             descriptor = table.get(name)
+            if descriptor is None and isinstance(name, str):
+                # Downstream results key ligands by pose filename
+                # (e.g. "216239.pdbqt"), while the descriptor table is keyed by
+                # the SDF molecule name ("216239"). Fall back to the stem.
+                descriptor = table.get(Path(name).stem)
             if descriptor:
                 record.update(descriptor)
             else:

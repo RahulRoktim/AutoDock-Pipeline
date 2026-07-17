@@ -73,6 +73,12 @@ docking:
 
   cpu: 4
 
+  # Per-ligand wall-clock limit (seconds). A ligand exceeding this is failed
+  # (VINA_TIMEOUT) so one pathological input cannot hang the whole screen.
+  timeout_seconds: 600
+
+  # Search thoroughness. 16 is a solid scientific default; drop to 8 (Vina's
+  # own default) for much faster test iterations.
   exhaustiveness: 16
 
   num_modes: 20

@@ -1,5 +1,7 @@
+import csv
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -42,6 +44,11 @@ class InteractionAnalyzer:
             / "python.exe"
         )
 
+        # Portability: if the dedicated ProLIF env is absent, fall back to the
+        # current interpreter (prolif + MDAnalysis are now core dependencies).
+        if not self.interaction_python.exists():
+            self.interaction_python = Path(sys.executable)
+
         self.output_dir = (
             self.project_root
             / "output"
@@ -60,8 +67,6 @@ class InteractionAnalyzer:
                 self.worker,
             "Receptor PDB":
                 self.receptor,
-            "Interaction Python":
-                self.interaction_python,
         }
 
         for name, path in required_paths.items():
@@ -311,6 +316,37 @@ class InteractionAnalyzer:
 
         return interaction
 
+    @staticmethod
+    def _failed_interaction_stub(name):
+        """Neutral interaction record for a ligand whose analysis failed.
+
+        Keeps the downstream result count intact and clearly marks the ligand
+        as not-analyzed so reports can show that, instead of the run aborting.
+        """
+        return {
+            "hydrogen_bonds": [],
+            "hydrophobic_contacts": [],
+            "pi_pi_stacking": [],
+            "pi_cation": [],
+            "salt_bridges": [],
+            "metal_complexes": [],
+            "halogen_bonds": [],
+            "binding_residues": [],
+            "interaction_score": 0,
+            "pose_analyzed": name,
+            "fingerprint_file": None,
+            "lignetwork_file": None,
+            "status": "ANALYSIS_FAILED",
+        }
+
+    def _write_failure_report(self, failures):
+        report_file = self.output_dir / "interaction_failures.csv"
+        with report_file.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["ligand", "reason"])
+            writer.writerows(failures)
+        return report_file
+
     def run(self):
 
         print()
@@ -332,121 +368,62 @@ class InteractionAnalyzer:
             )
 
         interaction_results = []
-
         failures = []
-
         zero_interaction_count = 0
 
         for ligand in self.results:
 
-            ligand_name = ligand.get(
-                "ligand",
-                "Unknown",
-            )
+            ligand_name = ligand.get("ligand", "Unknown")
 
-            print(
-                f"Analyzing {ligand_name}"
-            )
+            print(f"Analyzing {ligand_name}")
 
             pose = ligand.get(
                 "pose",
-                ligand.get(
-                    "pose_file"
-                ),
+                ligand.get("pose_file"),
             )
 
             if pose is None:
-
-                failures.append(
-                    f"{ligand_name}: "
-                    "pose path missing"
-                )
-
+                failures.append((ligand_name, "pose path missing"))
+                ligand.update(self._failed_interaction_stub(ligand_name))
+                interaction_results.append(ligand.copy())
                 continue
 
             try:
+                interaction = self.analyze_pose(pose)
 
-                interaction = (
-                    self.analyze_pose(
-                        pose
-                    )
-                )
-
-                if (
-                    interaction[
-                        "interaction_score"
-                    ]
-                    == 0
-                ):
-
+                if interaction["interaction_score"] == 0:
                     zero_interaction_count += 1
 
-                ligand.update(
-                    interaction
-                )
-
-                interaction_results.append(
-                    ligand.copy()
-                )
+                ligand.update(interaction)
+                interaction_results.append(ligand.copy())
 
             except Exception as error:
+                # Fault-tolerant: a single ligand's interaction failure (for
+                # example a native ProLIF worker crash) must not discard the
+                # whole run's docking results. Record it, stub the interaction
+                # fields so the result count stays intact, and carry on.
+                reason = str(error).strip().replace("\n", " ")
+                failures.append((ligand_name, reason))
+                ligand.update(self._failed_interaction_stub(ligand_name))
+                interaction_results.append(ligand.copy())
 
-                failures.append(
-                    f"{ligand_name}: "
-                    f"{error}"
-                )
-
-        if failures:
-
-            failure_report = "\n\n".join(
-                failures
-            )
-
-            raise RuntimeError(
-                "\n"
-                "INTERACTION ANALYSIS "
-                "STAGE FAILED\n"
-                "One or more ligands could "
-                "not be analyzed:\n\n"
-                f"{failure_report}"
-            )
-
-        if (
-            len(interaction_results)
-            != len(self.results)
-        ):
-
-            raise RuntimeError(
-                "Interaction result count "
-                "does not match docking "
-                "result count."
-            )
+        succeeded = len(self.results) - len(failures)
 
         print()
+        if failures:
+            report_file = self._write_failure_report(failures)
+            print(
+                f"WARNING: interaction analysis failed for {len(failures)} of "
+                f"{len(self.results)} ligand(s). Their interaction fields are "
+                "marked ANALYSIS_FAILED; docking results are preserved."
+            )
+            print(f"Failure report: {report_file}")
 
         print(
-            "Interaction analysis "
-            "validation passed."
+            f"Analyzed {succeeded} of {len(self.results)} ligands successfully."
         )
-
-        print(
-            f"Analyzed "
-            f"{len(interaction_results)} "
-            "of "
-            f"{len(self.results)} "
-            "ligands successfully."
-        )
-
-        print(
-            f"Detected interactions : "
-            f"{len(interaction_results) - zero_interaction_count}"
-        )
-
-        print(
-            f"Zero interactions     : "
-            f"{zero_interaction_count}"
-        )
-
+        print(f"Detected interactions : {succeeded - zero_interaction_count}")
+        print(f"Zero interactions     : {zero_interaction_count}")
         print()
 
         return interaction_results

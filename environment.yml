@@ -63,9 +63,12 @@ dependencies:
       - dimorphite-dl        # pH-based ligand protonation (audit finding 3.1)
       - pdb2pqr              # pKa-aware receptor protonation (audit finding 3.1)
       - propka               # pKa prediction backend used by pdb2pqr
+      - prolif               # protein-ligand interaction fingerprints
+      - MDAnalysis           # structure backend used by ProLIF
 
       # Reporting
       - jinja2
+      - reportlab
 
       # Machine Learning
       - scikit-learn
