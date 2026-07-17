@@ -281,13 +281,11 @@ def get_binding_residues(dataframe):
     )
 
 
-def save_lignetwork(
-    fingerprint,
-    ligand,
+def get_lignetwork_path(
     output_path,
 ):
 
-    network_path = (
+    return (
         output_path.parent
         / (
             output_path.stem
@@ -296,6 +294,19 @@ def save_lignetwork(
                 "",
             )
             + "_lignetwork.html"
+        )
+    )
+
+
+def save_lignetwork(
+    fingerprint,
+    ligand,
+    output_path,
+):
+
+    network_path = (
+        get_lignetwork_path(
+            output_path
         )
     )
 
@@ -322,6 +333,26 @@ def save_lignetwork(
         )
 
     return network_path
+
+
+def remove_stale_lignetwork(
+    output_path,
+):
+
+    network_path = (
+        get_lignetwork_path(
+            output_path
+        )
+    )
+
+    if network_path.exists():
+
+        network_path.unlink()
+
+        print(
+            "Removed stale LigNetwork: "
+            f"{network_path.name}"
+        )
 
 
 def main():
@@ -436,13 +467,33 @@ def main():
         counts.values()
     )
 
-    lignetwork_path = (
-        save_lignetwork(
-            fingerprint,
-            ligand,
-            output_path,
+    lignetwork_path = None
+
+    if interaction_score > 0:
+
+        lignetwork_path = (
+            save_lignetwork(
+                fingerprint,
+                ligand,
+                output_path,
+            )
         )
-    )
+
+    else:
+
+        remove_stale_lignetwork(
+            output_path
+        )
+
+        print(
+            "No interactions detected."
+        )
+
+        print(
+            "LigNetwork generation skipped "
+            "because there are no interaction "
+            "edges to visualize."
+        )
 
     result = {
         **counts,
@@ -459,9 +510,18 @@ def main():
         "fingerprint_file":
             str(fingerprint_path),
         "lignetwork_file":
-            str(lignetwork_path),
+            (
+                str(lignetwork_path)
+                if lignetwork_path
+                is not None
+                else None
+            ),
         "status":
-            "Calculated from Vina docked pose",
+            (
+                "Calculated from Vina docked pose"
+                if interaction_score > 0
+                else "No interactions detected"
+            ),
     }
 
     with open(
@@ -481,10 +541,19 @@ def main():
         f"{fingerprint_path.name}"
     )
 
-    print(
-        "LigNetwork saved: "
-        f"{lignetwork_path.name}"
-    )
+    if lignetwork_path is not None:
+
+        print(
+            "LigNetwork saved: "
+            f"{lignetwork_path.name}"
+        )
+
+    else:
+
+        print(
+            "LigNetwork skipped: "
+            "no interactions detected"
+        )
 
     print(
         "Total interactions: "

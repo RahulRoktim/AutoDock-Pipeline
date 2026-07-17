@@ -36,7 +36,7 @@ protein:
   prepare: true
   remove_water: true
   allow_bad_residues: true
-  default_altloc: A
+  default_altloc: null
 
 ligands:
 

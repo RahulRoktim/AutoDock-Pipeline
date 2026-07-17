@@ -211,16 +211,19 @@ class InteractionAnalyzer:
                 )
             )
 
-        fingerprint_file = Path(
-            interaction[
-                "fingerprint_file"
-            ]
-        )
+        fingerprint_value = interaction[
+            "fingerprint_file"
+        ]
 
-        lignetwork_file = Path(
-            interaction[
-                "lignetwork_file"
-            ]
+        if fingerprint_value is None:
+
+            raise RuntimeError(
+                "Interaction fingerprint path "
+                f"is missing for {pose.name}."
+            )
+
+        fingerprint_file = Path(
+            fingerprint_value
         )
 
         if not fingerprint_file.exists():
@@ -231,12 +234,79 @@ class InteractionAnalyzer:
                 f"{fingerprint_file}"
             )
 
-        if not lignetwork_file.exists():
+        interaction_score = interaction[
+            "interaction_score"
+        ]
+
+        if not isinstance(
+            interaction_score,
+            (int, float),
+        ):
 
             raise RuntimeError(
-                "LigNetwork file "
-                "was not created: "
-                f"{lignetwork_file}"
+                "Interaction score is not "
+                "numeric for "
+                f"{pose.name}: "
+                f"{interaction_score}"
+            )
+
+        lignetwork_value = interaction[
+            "lignetwork_file"
+        ]
+
+        status = interaction[
+            "status"
+        ]
+
+        if interaction_score > 0:
+
+            if lignetwork_value is None:
+
+                raise RuntimeError(
+                    "LigNetwork path is missing "
+                    "despite detected interactions "
+                    f"for {pose.name}."
+                )
+
+            lignetwork_file = Path(
+                lignetwork_value
+            )
+
+            if not lignetwork_file.exists():
+
+                raise RuntimeError(
+                    "LigNetwork file "
+                    "was not created: "
+                    f"{lignetwork_file}"
+                )
+
+        elif interaction_score == 0:
+
+            if lignetwork_value is not None:
+
+                raise RuntimeError(
+                    "LigNetwork path was reported "
+                    "for a zero-interaction result "
+                    f"for {pose.name}."
+                )
+
+            if (
+                status
+                != "No interactions detected"
+            ):
+
+                raise RuntimeError(
+                    "Invalid zero-interaction status "
+                    f"for {pose.name}: "
+                    f"{status}"
+                )
+
+        else:
+
+            raise RuntimeError(
+                "Invalid negative interaction "
+                f"score for {pose.name}: "
+                f"{interaction_score}"
             )
 
         return interaction
@@ -264,6 +334,8 @@ class InteractionAnalyzer:
         interaction_results = []
 
         failures = []
+
+        zero_interaction_count = 0
 
         for ligand in self.results:
 
@@ -299,6 +371,15 @@ class InteractionAnalyzer:
                         pose
                     )
                 )
+
+                if (
+                    interaction[
+                        "interaction_score"
+                    ]
+                    == 0
+                ):
+
+                    zero_interaction_count += 1
 
                 ligand.update(
                     interaction
@@ -354,6 +435,16 @@ class InteractionAnalyzer:
             "of "
             f"{len(self.results)} "
             "ligands successfully."
+        )
+
+        print(
+            f"Detected interactions : "
+            f"{len(interaction_results) - zero_interaction_count}"
+        )
+
+        print(
+            f"Zero interactions     : "
+            f"{zero_interaction_count}"
         )
 
         print()
