@@ -291,6 +291,104 @@ class PocketDetector:
 
         return dataframe.iloc[0]
 
+    # -- adaptive search-box derivation (audit finding C2) ------------------
+
+    @staticmethod
+    def _clamp(value, low, high):
+        return max(low, min(value, high))
+
+    @staticmethod
+    def box_from_coordinates(coordinates, padding, min_size, max_size):
+        """Axis-aligned box enclosing the given atom coordinates.
+
+        Pure and unit-testable. The center is the midpoint of the coordinate
+        extent; each edge is the span plus 2 * padding, clamped to
+        [min_size, max_size] so the box is neither degenerate nor unbounded.
+        """
+        def axis(values):
+            low, high = min(values), max(values)
+            center = (low + high) / 2.0
+            size = PocketDetector._clamp(
+                (high - low) + 2.0 * padding, min_size, max_size
+            )
+            return round(center, 3), round(size, 3)
+
+        center_x, size_x = axis([c[0] for c in coordinates])
+        center_y, size_y = axis([c[1] for c in coordinates])
+        center_z, size_z = axis([c[2] for c in coordinates])
+
+        return {
+            "center_x": center_x, "center_y": center_y, "center_z": center_z,
+            "size_x": size_x, "size_y": size_y, "size_z": size_z,
+        }
+
+    @staticmethod
+    def parse_residue_ids(raw):
+        """Parse a P2Rank ``residue_ids`` field ('A_123 A_124') to {(chain, num)}."""
+        residues = set()
+        if raw is None:
+            return residues
+        for token in str(raw).split():
+            if "_" not in token:
+                continue
+            chain, _, resnum = token.partition("_")
+            digits = "".join(ch for ch in resnum if ch.isdigit() or ch == "-")
+            if digits:
+                residues.add((chain.strip(), int(digits)))
+        return residues
+
+    def pocket_residue_coordinates(self, residue_ids):
+        """Atom coordinates of the given residues, read from the receptor PDB."""
+        coordinates = []
+        with self.receptor.open("r", encoding="utf-8", errors="ignore") as handle:
+            for line in handle:
+                if not line.startswith(("ATOM  ", "HETATM")):
+                    continue
+                chain = line[21].strip()
+                try:
+                    resnum = int(line[22:26])
+                    x = float(line[30:38])
+                    y = float(line[38:46])
+                    z = float(line[46:54])
+                except ValueError:
+                    continue
+                if (chain, resnum) in residue_ids:
+                    coordinates.append((x, y, z))
+        return coordinates
+
+    def _resolve_box(self, pocket):
+        """Return the docking box: adaptive from pocket residues, else fixed cube."""
+        docking_cfg = self.config.get("docking", {}) or {}
+        mode = str(docking_cfg.get("box_mode", "adaptive")).lower()
+        fixed_size = float(docking_cfg.get("box_size", 25.0))
+
+        fallback = {
+            "center_x": float(pocket["center_x"]),
+            "center_y": float(pocket["center_y"]),
+            "center_z": float(pocket["center_z"]),
+            "size_x": fixed_size, "size_y": fixed_size, "size_z": fixed_size,
+            "box_source": "fixed_cube",
+        }
+
+        if mode != "adaptive" or "residue_ids" not in pocket.index:
+            return fallback
+
+        residues = self.parse_residue_ids(pocket.get("residue_ids"))
+        coordinates = (
+            self.pocket_residue_coordinates(residues) if residues else []
+        )
+        if len(coordinates) < 3:
+            return fallback
+
+        box = self.box_from_coordinates(
+            coordinates,
+            padding=float(docking_cfg.get("box_padding", 5.0)),
+            min_size=float(docking_cfg.get("box_min", 16.0)),
+            max_size=float(docking_cfg.get("box_max", 30.0)),
+        )
+        box["box_source"] = "p2rank_pocket_residues"
+        return box
+
     def run(self):
 
         self.run_p2rank()
@@ -303,27 +401,7 @@ class PocketDetector:
             dataframe
         )
 
-        docking_box = {
-
-            "center_x": float(
-                pocket["center_x"]
-            ),
-
-            "center_y": float(
-                pocket["center_y"]
-            ),
-
-            "center_z": float(
-                pocket["center_z"]
-            ),
-
-            "size_x": 25.0,
-
-            "size_y": 25.0,
-
-            "size_z": 25.0,
-
-        }
+        docking_box = self._resolve_box(pocket)
 
         print()
         print("=" * 60)
@@ -350,6 +428,11 @@ class PocketDetector:
             f"{docking_box['size_x']} x "
             f"{docking_box['size_y']} x "
             f"{docking_box['size_z']}"
+        )
+
+        print(
+            "Box Source: "
+            f"{docking_box.get('box_source', 'n/a')}"
         )
 
         print("=" * 60)

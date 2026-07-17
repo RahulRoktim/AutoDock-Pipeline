@@ -1,0 +1,30 @@
+{
+    "benchmark_name": "AutoDock Pipeline Initial Validation Benchmark",
+    "description": "Initial three-structure benchmark for testing co-crystal detection, apo handling, controlled redocking, and RMSD validation across structurally distinct targets.",
+    "complexes": [
+        {
+            "benchmark_id": "ERBB4_3BBT",
+            "pdb_id": "3BBT",
+            "structure_file": "data/benchmark/3BBT.pdb",
+            "expected_mode": "COCRYSTAL",
+            "target_name": "ERBB4 kinase",
+            "notes": "Known positive-control co-crystal previously validated by the pipeline."
+        },
+        {
+            "benchmark_id": "EGFR_7SI1",
+            "pdb_id": "7SI1",
+            "structure_file": "data/benchmark/7SI1.pdb",
+            "expected_mode": "APO",
+            "target_name": "EGFR kinase",
+            "notes": "Apo negative-route control for co-crystal redocking applicability."
+        },
+        {
+            "benchmark_id": "HIV2PR_1HSG",
+            "pdb_id": "1HSG",
+            "structure_file": "data/benchmark/1HSG.pdb",
+            "expected_mode": "COCRYSTAL",
+            "target_name": "HIV-2 protease",
+            "notes": "Unrelated protease-inhibitor complex used to stress-test target generalization."
+        }
+    ]
+}

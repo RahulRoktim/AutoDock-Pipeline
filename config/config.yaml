@@ -38,11 +38,28 @@ protein:
   allow_bad_residues: true
   default_altloc: null
 
+  # pKa-aware receptor protonation at physiological pH (audit finding 3.1).
+  # Uses PDB2PQR + PROPKA; degrades gracefully to the raw structure if PDB2PQR
+  # is not installed. Structural QC (backbone gaps, missing atoms) is recorded
+  # to output/prepared/receptor_preparation_qc.json.
+  protonation:
+    enabled: true
+    ph: 7.4
+    forcefield: AMBER
+
 ligands:
 
   source: sdf
-  add_hydrogen: true
   prepare: true
+
+  # Research-grade ligand treatment (audit finding 3.1). Standardize to the
+  # neutral, largest-fragment parent (strips salts / counter-ions), then assign
+  # the dominant protonation state at physiological pH before docking.
+  standardize: true
+  protonation:
+    enabled: true
+    ph: 7.4
+    enumerate: false   # true = dock every relevant protomer; false = dominant only
 
 pocket_detection:
 
@@ -63,6 +80,16 @@ docking:
   energy_range: 5
 
   seed: 42
+
+  # Search box (audit finding C2). "adaptive" derives the box from the P2Rank
+  # pocket residues (bounding box + padding, clamped to [box_min, box_max]);
+  # "fixed" uses a box_size cube centered on the pocket. Adaptive keeps the box
+  # tight to the actual pocket instead of an arbitrary oversized cube.
+  box_mode: adaptive
+  box_padding: 5.0     # Angstrom added around the pocket residue envelope
+  box_min: 16.0        # Angstrom floor per axis
+  box_max: 30.0        # Angstrom cap per axis
+  box_size: 25.0       # Angstrom cube used only when box_mode = fixed
 
 parallel:
 

@@ -13,12 +13,17 @@ class LigandEfficiency:
 
     @staticmethod
     def calculate_le(binding_energy, heavy_atoms):
+        """Ligand efficiency: LE = -dG_bind / N_heavy (kcal/mol per heavy atom).
 
+        Vina reports affinity as a negative binding free energy (more negative
+        = stronger), so the sign is flipped here to report LE in its
+        conventional positive form.
+        """
         if heavy_atoms is None or heavy_atoms <= 0:
             return None
 
         return round(
-            binding_energy / heavy_atoms,
+            (-binding_energy) / heavy_atoms,
             3,
         )
 

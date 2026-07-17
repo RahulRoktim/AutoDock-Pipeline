@@ -60,6 +60,9 @@ dependencies:
       - meeko
       - gemmi
       - pubchempy
+      - dimorphite-dl        # pH-based ligand protonation (audit finding 3.1)
+      - pdb2pqr              # pKa-aware receptor protonation (audit finding 3.1)
+      - propka               # pKa prediction backend used by pdb2pqr
 
       # Reporting
       - jinja2

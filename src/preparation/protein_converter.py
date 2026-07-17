@@ -22,7 +22,7 @@ from pathlib import Path
 
 class ProteinConverter:
 
-    def __init__(self, config):
+    def __init__(self, config, input_pdb=None):
 
         self.config = config
 
@@ -32,8 +32,12 @@ class ProteinConverter:
             .parents[2]
         )
 
+        # Accept an already-prepared (e.g. protonated) receptor PDB. Falls back
+        # to the configured raw path so existing callers keep working.
         self.input_pdb = Path(
-            config["paths"]["protein"]
+            input_pdb
+            if input_pdb is not None
+            else config["paths"]["protein"]
         )
 
         if not self.input_pdb.is_absolute():

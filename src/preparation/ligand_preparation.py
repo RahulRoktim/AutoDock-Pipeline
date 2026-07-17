@@ -24,12 +24,17 @@ import tempfile
 
 class LigandPreparation:
 
-    def __init__(self, config):
+    def __init__(self, config, input_sdf=None):
 
         self.config = config
 
+        # Accept an explicit input SDF (e.g. the standardized/protonated file
+        # produced by LigandStandardizer). Falls back to the configured path so
+        # existing callers keep working unchanged.
         self.input_sdf = Path(
-            config["paths"]["ligands"]
+            input_sdf
+            if input_sdf is not None
+            else config["paths"]["ligands"]
         )
 
         self.output_directory = (

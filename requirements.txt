@@ -17,12 +17,15 @@ rdkit>=2025.3.3
 meeko>=0.7.1
 gemmi>=0.7.3
 openbabel-wheel>=3.1.1
+dimorphite-dl>=2.0.0        # pH-based ligand protonation (audit finding 3.1)
 
 # ==========================================
 # Biology
 # ==========================================
 
 biopython>=1.85
+pdb2pqr>=3.6.1              # pKa-aware receptor protonation (audit finding 3.1)
+propka>=3.5.0              # pKa prediction backend used by pdb2pqr
 
 # ==========================================
 # Chemical Databases

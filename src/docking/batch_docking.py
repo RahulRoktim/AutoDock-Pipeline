@@ -3,6 +3,8 @@ import csv
 import json
 import subprocess
 
+from src.docking.vina_engine import VinaEngine
+
 
 class BatchDocking:
 
@@ -43,6 +45,31 @@ class BatchDocking:
 
         self.vina = (
             config["tools"]["vina"]["executable"]
+        )
+
+        # Single source of truth for the Vina command line. Using the shared
+        # engine here is what restores --seed and the configured sampling
+        # parameters to production docking (see vina_engine.py).
+        self.engine = VinaEngine(config)
+
+        parallel = config.get("parallel", {}) or {}
+        self.workers = (
+            int(parallel.get("workers", 1))
+            if parallel.get("enabled", False)
+            else 1
+        )
+
+    def _build_command(self, ligand, output_pose):
+        """Build the production Vina command via the shared engine.
+
+        Extracted so it can be unit-tested without running a subprocess; this
+        is the regression guard for the "production dropped the seed" bug.
+        """
+        return self.engine.build_command(
+            receptor=self.receptor,
+            ligand=ligand,
+            docking_box=self.box,
+            output_pose=output_pose,
         )
 
     def _read_pdbqt_atom_types(
@@ -160,38 +187,10 @@ class BatchDocking:
             )
         )
 
-        command = [
-
-            self.vina,
-
-            "--receptor",
-            str(self.receptor),
-
-            "--ligand",
-            str(ligand),
-
-            "--center_x",
-            str(self.box["center_x"]),
-
-            "--center_y",
-            str(self.box["center_y"]),
-
-            "--center_z",
-            str(self.box["center_z"]),
-
-            "--size_x",
-            str(self.box["size_x"]),
-
-            "--size_y",
-            str(self.box["size_y"]),
-
-            "--size_z",
-            str(self.box["size_z"]),
-
-            "--out",
-            str(output_pose),
-
-        ]
+        command = self._build_command(
+            ligand=ligand,
+            output_pose=output_pose,
+        )
 
         result = subprocess.run(
             command,
@@ -431,6 +430,58 @@ class BatchDocking:
 
         return summary
 
+    def _dock_one_safe(self, ligand):
+        """Dock one ligand, converting any exception into a failure record.
+
+        Safe to run concurrently (docking is an I/O-bound external subprocess).
+        """
+        ligand_name = Path(ligand).name
+        try:
+            result = self.dock_one(ligand)
+        except Exception as error:
+            result = {
+                "status": "FAILED",
+                "ligand": ligand_name,
+                "ligand_path": str(ligand),
+                "pose": None,
+                "return_code": None,
+                "failure_type": "PIPELINE_DOCKING_EXCEPTION",
+                "atom_types": [],
+                "stdout": "",
+                "stderr": f"{type(error).__name__}: {error}",
+            }
+        label = (
+            "SUCCESS"
+            if result["status"] == "SUCCESS"
+            else f"FAILED | {result['failure_type']}"
+        )
+        print(f"  {ligand_name}: {label}")
+        return result
+
+    def _execute(self, ligands):
+        """Dock all ligands (parallel if workers > 1) -> (successes, failures).
+
+        Threads, not processes: each docking is an external Vina subprocess, so
+        the GIL is released and there is no pickling overhead. Determinism is
+        preserved - every ligand still receives the configured --seed.
+        """
+        if self.workers and self.workers > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=self.workers) as executor:
+                results = list(executor.map(self._dock_one_safe, ligands))
+        else:
+            results = [self._dock_one_safe(ligand) for ligand in ligands]
+
+        successes, failures = [], []
+        for result in results:
+            if result["status"] == "SUCCESS":
+                successes.append(
+                    {"ligand": result["ligand"], "pose": result["pose"]}
+                )
+            else:
+                failures.append(result)
+        return successes, failures
+
     def run(self):
 
         print()
@@ -443,99 +494,13 @@ class BatchDocking:
 
         print("=" * 60)
 
-        successful_results = []
-
-        failures = []
-
         attempted = len(
             self.ligands
         )
 
-        for index, ligand in enumerate(
-            self.ligands,
-            start=1,
-        ):
-
-            ligand_name = (
-                Path(ligand).name
-            )
-
-            print(
-                f"[{index}/{attempted}] "
-                f"Docking {ligand_name}"
-            )
-
-            try:
-
-                result = self.dock_one(
-                    ligand
-                )
-
-            except Exception as error:
-
-                result = {
-                    "status": "FAILED",
-                    "ligand": ligand_name,
-                    "ligand_path":
-                        str(ligand),
-                    "pose": None,
-                    "return_code": None,
-                    "failure_type":
-                        "PIPELINE_DOCKING_EXCEPTION",
-                    "atom_types": [],
-                    "stdout": "",
-                    "stderr":
-                        f"{type(error).__name__}: "
-                        f"{error}",
-                }
-
-            if (
-                result["status"]
-                == "SUCCESS"
-            ):
-
-                successful_results.append(
-                    {
-                        "ligand":
-                            result["ligand"],
-
-                        "pose":
-                            result["pose"],
-                    }
-                )
-
-                print(
-                    "  SUCCESS"
-                )
-
-            else:
-
-                failures.append(
-                    result
-                )
-
-                print(
-                    "  FAILED"
-                    f" | "
-                    f"{result['failure_type']}"
-                )
-
-                if result[
-                    "atom_types"
-                ]:
-
-                    print(
-                        "  Atom types: "
-                        + ", ".join(
-                            result[
-                                "atom_types"
-                            ]
-                        )
-                    )
-
-                print(
-                    "  Continuing batch..."
-                )
+        successful_results, failures = self._execute(
+            self.ligands
+        )
 
         self._write_failure_csv(
             failures
