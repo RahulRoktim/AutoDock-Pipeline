@@ -1,210 +1,587 @@
 # AutoDock Pipeline
 
-An automated, reproducible **structure-based virtual screening** pipeline built on
-AutoDock Vina. Given a protein target and a set of small molecules, it prepares
-both, predicts a binding pocket, docks every ligand, analyses the poses and
-interactions, and — crucially — **validates its own docking protocol against a
-crystallographic reference** before reporting results.
+An automated, pocket-guided molecular docking and protein–ligand interaction analysis workflow for structure-based virtual screening.
 
-The pipeline is designed for research use: deterministic runs, explicit
-provenance, structural quality control, and a redocking validation gate that
-refuses to present results without disclosing whether the protocol can
-reproduce a known binding pose.
-
-> **Status:** actively being hardened. See [`docs/TECHNICAL_AUDIT.md`](docs/TECHNICAL_AUDIT.md)
-> for a full technical + scientific self-audit and the current fix roadmap.
+The pipeline integrates ligand retrieval, receptor and ligand preparation, binding-pocket prediction, batch molecular docking, docking-score ranking, ligand-efficiency analysis, docked-pose interaction profiling, visualization, experiment archiving, and automated scientific reporting into a reproducible Python workflow.
 
 ---
 
-## Scientific workflow
+## Overview
 
-```mermaid
-flowchart TD
-    A[Receptor PDB] --> B[Protein preparation<br/>pKa protonation @ pH 7.4 · QC]
-    B --> C[Receptor PDBQT<br/>occupancy-aware altloc selection]
-    D[Ligand IDs / SMILES] --> E[Fetch from PubChem]
-    E --> F[Standardize + protonate @ pH 7.4<br/>salt strip · dominant protomer · 3D embed]
-    F --> G[Ligand PDBQT via Meeko<br/>fault-tolerant, per-failure audit]
-    A --> H[Pocket detection<br/>P2Rank]
-    C --> I[Docking · AutoDock Vina<br/>fixed seed · configured exhaustiveness]
-    G --> I
-    H --> I
-    I --> J[Score parsing + ranking]
-    J --> K[Descriptors + ligand efficiency<br/>LE / LLE / BEI]
-    J --> L[Interaction analysis · ProLIF]
-    K --> M[Reports · CSV / Excel / JSON / HTML]
-    L --> M
-    C --> N[Redocking validation<br/>symmetry-aware RMSD vs co-crystal ligand]
-    M --> O[Results]
-    N --> O
+Molecular docking studies often require repetitive manual work across multiple tools: downloading compounds, preparing ligands, converting structures, identifying a binding pocket, configuring docking coordinates, running each ligand separately, extracting scores, ranking compounds, and analyzing protein–ligand interactions.
+
+This project automates those stages into a single workflow.
+
+### Input
+
+- A receptor structure in PDB format
+- A list of PubChem compound IDs
+
+### Workflow
+
+```text
+Protein Structure + Compound List
+                |
+                v
+        Input Validation
+                |
+                v
+      Previous Run Archiving
+                |
+                v
+        Output Cleanup
+                |
+                v
+       Protein Preparation
+                |
+                v
+     Automatic Ligand Retrieval
+                |
+                v
+       Receptor Conversion
+                |
+                v
+        Ligand Preparation
+                |
+                v
+    Binding-Pocket Prediction
+             P2Rank
+                |
+                v
+    Automatic Docking-Box Setup
+                |
+                v
+       Batch Molecular Docking
+          AutoDock Vina
+                |
+                v
+        Docking Score Parsing
+                |
+                v
+          Ligand Ranking
+                |
+                v
+       Docking Statistics
+                |
+                v
+       Ligand Efficiency
+                |
+                v
+ Protein-Ligand Interaction Analysis
+              ProLIF
+                |
+                v
+      Interaction Fingerprints
+                |
+                v
+     Binding-Residue Identification
+                |
+                v
+ Visualization + Scientific Reporting
 ```
 
-## Key features
+---
 
-- **Reproducible docking.** Every Vina run is built by a single command builder
-  that always applies the configured seed and sampling parameters, so results
-  regenerate exactly.
-- **Physiological protonation.** Ligands are standardized and protonated at
-  pH 7.4 (Dimorphite-DL); receptors are protonated with PDB2PQR + PROPKA. Charge
-  states are assigned, not assumed.
-- **Structural QC.** Receptor preparation reports backbone gaps (missing
-  residues/loops), missing atoms, and unknown/hetero groups to a provenance JSON.
-- **Occupancy-aware receptor cleanup.** Alternate conformations are resolved
-  per residue by occupancy with deterministic tie-breaks, and every decision is
-  logged.
-- **Self-validating.** A redocking stage re-docks a co-crystallized reference
-  ligand and reports a symmetry-corrected RMSD against the crystal pose,
-  distinguishing "top-ranked pose reproduced the crystal" from "only a sampled
-  pose did." Failures are surfaced, never silently discarded.
-- **Fault-tolerant screening.** Ligand prep and docking isolate, classify, and
-  audit per-molecule failures instead of aborting the batch.
-- **Multiple report formats.** CSV, Excel, JSON, and HTML, plus PyMOL
-  visualization scripts.
-- **Consensus rescoring.** An optional additive layer rescores Vina poses with a
-  second function (Vinardo out of the box; smina/gnina if installed) and fuses
-  ranks by Exponential Consensus Ranking. It never replaces the Vina ranking —
-  it only adds `consensus_report.csv`, and is a no-op when only Vina is present.
-- **Physical pose validity.** An optional PoseBusters gate flags physically
-  impossible poses; it degrades gracefully to "skipped" if the package is absent.
-- **Drug-likeness & ADMET triage.** Target-agnostic profiling of the library
-  (Lipinski/Veber/Egan/Ghose/Muegge, QED, PAINS/Brenk/NIH structural alerts) with
-  an optional ADMET-AI ML endpoint panel (hERG, AMES, CYP, DILI, BBB, …).
-- **Retrospective enrichment.** A separate validator docks known actives against
-  property-matched decoys through the same protocol and reports ROC-AUC, EF and
-  BEDROC — the evidence a screen actually separates binders from non-binders.
-- **Rank uncertainty (research-grade).** Optional replicate docking under
-  multiple RNG seeds reports score mean ± 95 % CI, rank stability and Kendall's W,
-  answering "is this rank real, or seed noise?".
-- **Interpreted campaign report.** A single PDF merges ranking, consensus, ADMET,
-  interactions and validation, auto-interprets them (MD-readiness tiers,
-  best-candidate rationale, validation meaning, pocket caveats) and names what to
-  advance to molecular dynamics.
-- **Robust receptor prep.** If Meeko's polymer builder rejects a structure
-  (disulfides / modified residues / unusual connectivity), preparation
-  automatically falls back to a template-free converter (ADFR `prepare_receptor`
-  or OpenBabel) instead of aborting the whole run — the failure and the fallback
-  used are recorded in provenance.
-- **Reproducibility manifest.** Every run records tool/library versions, seeds,
-  and SHA-256 hashes of the config and every input file to
-  `provenance_manifest.json` (+ a human-readable `.txt`).
+## Key Features
+
+### Automated Ligand Retrieval
+
+PubChem compound IDs are read from:
+
+```text
+data/ligands/compound_list.txt
+```
+
+The requested compounds are automatically retrieved and assembled into a ligand dataset for downstream preparation.
+
+---
+
+### Protein Preparation
+
+The receptor structure is processed before docking.
+
+The pipeline also summarizes structural information including:
+
+- atom count
+- residue count
+- chain count
+- heteroatom count
+
+---
+
+### Binding-Pocket Prediction
+
+P2Rank is used to identify predicted ligand-binding pockets.
+
+The highest-ranked predicted pocket is automatically selected and converted into an AutoDock Vina search box.
+
+This reduces manual docking-box configuration.
+
+---
+
+### Batch Molecular Docking
+
+Prepared ligands are automatically docked against the receptor using AutoDock Vina.
+
+The pipeline:
+
+- runs docking for every prepared ligand
+- stores docked poses
+- extracts Vina binding affinities
+- ranks compounds by docking score
+
+---
+
+### Docking Statistics
+
+The pipeline automatically calculates summary statistics for a docking experiment, including:
+
+- best binding affinity
+- worst binding affinity
+- mean affinity
+- median affinity
+- standard deviation
+
+---
+
+### Ligand Efficiency Analysis
+
+Ligand-efficiency analysis is included as an additional compound-evaluation metric.
+
+This provides a size-normalized complement to raw docking affinity when comparing docked ligands.
+
+---
+
+### Protein–Ligand Interaction Analysis
+
+Validated Vina docked poses are analyzed using ProLIF.
+
+The interaction-analysis stage detects:
+
+- hydrogen bonds
+- hydrophobic contacts
+- π–π stacking
+- π–cation interactions
+- salt bridges
+- metal interactions
+- halogen bonds
+- binding residues
+
+Interaction fingerprints are generated for every successfully analyzed ligand.
+
+---
+
+### Strict Interaction Validation
+
+Interaction-analysis failures are not silently replaced with zero-valued results.
+
+For every ranked ligand, the pipeline requires:
+
+- a valid docked pose
+- successful ProLIF worker execution
+- complete interaction data
+- a generated interaction fingerprint
+- a generated LigNetwork file
+
+If one or more ligands fail interaction analysis, the interaction stage raises an error and the pipeline is not reported as successfully completed.
+
+---
+
+### Interactive Interaction Networks
+
+ProLIF LigNetwork HTML files are generated for analyzed docked poses.
+
+These interactive networks provide atom-level ligand visualization and residue-level interaction information.
+
+---
+
+### PyMOL Visualization
+
+The pipeline automatically generates a PyMOL script for visualization of:
+
+- the receptor
+- ranked docked ligand poses
+
+This allows docking results to be inspected in a molecular visualization environment.
+
+---
+
+### Automated Scientific Reporting
+
+The reporting system automatically generates:
+
+- ranked docking CSV
+- interaction-analysis CSV
+- structured Excel workbook
+- JSON report
+- HTML dashboard
+- PDF interaction report
+- SVG interaction-profile figures
+- 600 DPI PNG interaction-profile figures
+- ProLIF interaction fingerprints
+- interactive LigNetwork HTML files
+- PyMOL visualization script
+
+The static SVG and PNG interaction-profile figures summarize interaction counts.
+
+They should not be interpreted as structural 2D ligand–residue diagrams.
+
+Structural interaction visualization is provided by the ProLIF LigNetwork output.
+
+---
+
+## Project Structure
+
+```text
+AutoDock-Pipeline/
+|
+|-- config/
+|   |-- config.yaml
+|   |-- targets.yaml
+|   `-- tools.yaml
+|
+|-- data/
+|   |-- ligands/
+|   |   `-- compound_list.txt
+|   |
+|   `-- proteins/
+|       `-- receptor.pdb
+|
+|-- src/
+|   |
+|   |-- analysis/
+|   |   |-- interaction_analyzer.py
+|   |   |-- ligand_efficiency.py
+|   |   |-- prolif_worker.py
+|   |   |-- ranking.py
+|   |   |-- score_parser.py
+|   |   `-- statistics.py
+|   |
+|   |-- chemistry/
+|   |
+|   |-- core/
+|   |   |-- config_loader.py
+|   |   |-- exceptions.py
+|   |   |-- logger.py
+|   |   |-- pipeline_manager.py
+|   |   |-- run_archiver.py
+|   |   `-- run_cleaner.py
+|   |
+|   |-- databases/
+|   |
+|   |-- docking/
+|   |   |-- base_engine.py
+|   |   |-- batch_docking.py
+|   |   `-- vina_engine.py
+|   |
+|   |-- plugins/
+|   |
+|   |-- preparation/
+|   |   |-- ligand_fetcher.py
+|   |   |-- ligand_preparation.py
+|   |   |-- pocket_detector.py
+|   |   |-- protein_converter.py
+|   |   `-- protein_preparation.py
+|   |
+|   |-- reporting/
+|   |   |-- csv_report.py
+|   |   |-- excel_report.py
+|   |   |-- html_report.py
+|   |   |-- interaction_report.py
+|   |   `-- json_report.py
+|   |
+|   |-- utils/
+|   |
+|   `-- visualization/
+|       |-- pose_export.py
+|       `-- pymol_generator.py
+|
+|-- environment.yml
+|-- requirements.txt
+|-- run_pipeline.py
+`-- README.md
+```
+
+Generated outputs, experiment archives, and external software installations are excluded from version control.
+
+---
+
+## Core Technologies
+
+The workflow uses:
+
+- Python
+- AutoDock Vina 1.2.7
+- P2Rank
+- Meeko
+- ProLIF
+- RDKit
+- MDAnalysis
+- Open Babel
+- pandas
+- matplotlib
+- openpyxl
+- ReportLab
+- PyMOL
+
+AutoDock Vina and P2Rank are treated as external tools and are not bundled with this repository.
+
+Their local executable paths are configured in:
+
+```text
+config/tools.yaml
+```
+
+---
 
 ## Installation
 
-The pipeline needs a Python environment plus two external tools (AutoDock Vina
-and P2Rank) that are installed separately.
+Clone the repository:
 
 ```bash
-# Option A - conda (recommended)
-conda env create -f environment.yml
-conda activate autodock_pipeline
-
-# Option B - pip
-pip install -r requirements.txt
+git clone https://github.com/RahulRoktim/AutoDock-Pipeline.git
+cd AutoDock-Pipeline
 ```
 
-External tools (configure their paths in `config/tools.yaml`):
-
-- **AutoDock Vina** — the docking engine.
-- **P2Rank** — ML binding-pocket prediction.
-
-## Quickstart
+Create the primary Conda environment:
 
 ```bash
-# 1. Put your receptor at data/proteins/receptor.pdb
-# 2. List ligand PubChem CIDs (one per line) in data/ligands/compound_list.txt
-# 3. Point config/tools.yaml at your local Vina and P2Rank executables
-# 4. Run
+conda env create -f environment.yml
+conda activate autodock_pipeline
+```
+
+AutoDock Vina and P2Rank must be installed separately.
+
+The default project-relative tool locations are:
+
+```text
+tools/AutoDockVina/vina.exe
+tools/p2rank/prank.bat
+```
+
+Alternative locations can be configured in:
+
+```text
+config/tools.yaml
+```
+
+### Interaction-Analysis Environment
+
+The current implementation executes ProLIF interaction analysis through an isolated Python environment to avoid binary dependency conflicts encountered during development.
+
+The ProLIF worker is executed as a subprocess by the main pipeline.
+
+The interaction-analysis Python executable must therefore be configured for the local system before reproducing the complete workflow.
+
+---
+
+## Input
+
+### Receptor
+
+Place the receptor structure at:
+
+```text
+data/proteins/receptor.pdb
+```
+
+### Compound List
+
+Add one PubChem CID per line to:
+
+```text
+data/ligands/compound_list.txt
+```
+
+Example:
+
+```text
+2244
+3672
+5280343
+969516
+```
+
+The ligand dataset is generated automatically and is not tracked by Git.
+
+---
+
+## Running the Pipeline
+
+Activate the primary environment:
+
+```bash
+conda activate autodock_pipeline
+```
+
+Run:
+
+```bash
 python run_pipeline.py
 ```
 
-Results are written under `output/` (reports in `output/reports/`).
+The workflow then executes the configured docking and interaction-analysis stages.
 
-## Configuration
+---
 
-All behavior is driven by `config/config.yaml`. Highlights:
+## Generated Outputs
 
-| Setting | Meaning |
-|---|---|
-| `docking.exhaustiveness` | Vina search thoroughness (default 16) |
-| `docking.seed` | Fixed RNG seed for reproducibility (default 42) |
-| `docking.box_size` | Search-box edge in Å (default 25) |
-| `ligands.protonation.ph` | pH for ligand protonation (default 7.4) |
-| `protein.protonation.ph` | pH for receptor protonation (default 7.4) |
-| `protein.remove_water` | Drop crystallographic waters during prep |
+Pipeline results are written to:
 
-Every setting that appears in the config changes real behavior; there are no
-decorative options.
-
-## Outputs
-
-```
+```text
 output/
-├── prepared/      prepared receptor + preparation QC JSON
-├── pockets/       P2Rank pocket predictions
-├── pdbqt/         prepared receptor & ligand PDBQT files
-├── docking/       Vina poses, failure audit, docking summary
-├── interactions/  per-ligand interaction analyses
-├── validation/    redocking RMSD control · enrichment metrics
-└── reports/       tables (CSV/Excel/JSON/HTML) · consensus_report.csv ·
-                   admet_report.csv · uncertainty_report.csv ·
-                   provenance_manifest.json · Campaign_Report.pdf
+|
+|-- cache/
+|-- docking/
+|-- figures/
+|   `-- interactions/
+|
+|-- interactions/
+|-- logs/
+|-- pdbqt/
+|-- pockets/
+|-- poses/
+|-- prepared/
+|-- pymol/
+`-- reports/
 ```
 
-## Validation & reproducibility
+### Docking Outputs
 
-- **Redocking RMSD control** — the docking protocol is validated by re-docking a
-  co-crystallized reference ligand and computing a symmetry-aware RMSD to the
-  crystal pose (pass threshold 2.0 Å).
-- **Deterministic** — a fixed seed and deterministic preparation make runs
-  reproducible.
-- **Provenance** — receptor preparation, altloc selection, and docking failures
-  are all written to machine-readable JSON/CSV.
+The workflow stores:
 
-## Testing
+- prepared receptor structures
+- prepared ligand structures
+- PDBQT files
+- predicted pocket information
+- docked poses
+- ranked docking results
 
-```bash
-pytest
+### Interaction Outputs
+
+For every successfully analyzed ligand:
+
+```text
+*_fingerprint.pkl
+*_interactions.json
+*_lignetwork.html
 ```
 
-The suite includes regression tests that guard the critical scientific
-invariants (e.g. that production docking always carries the seed, and that
-ligands are protonated to the correct charge state at pH 7.4).
+### Scientific Reports
 
-## Limitations & assumptions
+The reporting stage generates:
 
-Stated honestly, as a research tool should:
-
-- The search box defaults to the co-crystal reference-ligand envelope when one
-  exists (the same geometry redocking validates), and falls back to an adaptive
-  P2Rank-pocket box for apo/novel targets; a fixed cube and an explicit manual
-  box centre are also selectable.
-- One protomer/conformer per ligand is docked by default; multi-protomer
-  enumeration is available but off by default.
-- Redocking validation requires a co-crystallized reference ligand; for apo
-  targets, validate instead by retrospective **enrichment** (known actives vs
-  property-matched decoys), which the pipeline supports.
-- Docking scores are approximate binding free energies and should be treated as
-  a ranking/enrichment signal, not quantitative affinities. Scores are biased
-  toward large, lipophilic molecules — consensus rescoring, ADMET triage and
-  replicate rank-uncertainty are provided to counterbalance this.
-
-## Project structure
-
-```
-AutoDock_Pipeline/
-├── run_pipeline.py         entry point
-├── config/                 YAML configuration
-├── src/
-│   ├── core/               orchestration, config, logging
-│   ├── preparation/        protein & ligand preparation
-│   ├── docking/            Vina engine + batch docking
-│   ├── analysis/           scoring, ranking, efficiency, interactions
-│   ├── validation/         redocking / RMSD / score-integrity validation
-│   └── reporting/          CSV / Excel / JSON / HTML reports
-├── tests/                  test suite
-└── docs/                   technical audit & documentation
+```text
+ranked_results.csv
+interaction_results.csv
+Docking_Report.xlsx
+Docking_Report.json
+Docking_Report.html
+Interaction_Report.pdf
 ```
 
-## License
+Interaction-profile figures are generated in:
 
-See repository license.
+```text
+output/figures/interactions/
+```
+
+in both SVG and 600 DPI PNG formats.
+
+---
+
+## Experiment Archiving
+
+Previous experiment results are archived before a new run.
+
+Timestamped experiment directories preserve relevant inputs and generated results for later inspection.
+
+This reduces the risk of mixing files from separate docking experiments and improves workflow traceability.
+
+Generated experiment archives are excluded from Git version control.
+
+---
+
+## Scientific Scope and Limitations
+
+This pipeline is designed for automated structure-based virtual screening and post-docking interaction analysis.
+
+The workflow does **not** claim that docking scores represent experimental binding affinity.
+
+It does not independently establish:
+
+- biological activity
+- clinical efficacy
+- compound safety
+- pharmacokinetic suitability
+- therapeutic effectiveness
+
+The pipeline does not replace:
+
+- experimental binding assays
+- biological validation
+- toxicity studies
+- molecular dynamics simulations where conformational dynamics are required
+
+AutoDock Vina scores are treated as computational ranking metrics within the limitations of the docking scoring function.
+
+Predicted protein–ligand interactions are derived from computationally generated docked poses and therefore depend on docking-pose quality.
+
+---
+
+## Current Validation Status
+
+The engineering workflow has been tested for complete automated execution from receptor and compound input through docking, interaction analysis, and report generation.
+
+Formal docking-protocol validation through co-crystallized ligand redocking and RMSD-based pose reproduction is planned.
+
+Until formal redocking validation is completed, this repository should be considered a workflow-development and computational screening project rather than a validated docking protocol.
+
+---
+
+## Planned Development
+
+Future scientific development includes:
+
+- co-crystallized ligand redocking
+- RMSD-based pose reproduction analysis
+- validation across multiple protein–ligand systems
+- docking-workflow benchmarking
+- standardized cross-pipeline data exchange
+- integration with independent QSAR workflows
+- integration with an independent ADMET profiling pipeline
+- multi-parameter hit prioritization
+
+---
+
+## Project Objective
+
+The objective of this project is to reduce repetitive manual operations in molecular docking studies while preserving modular analysis stages, traceable outputs, and reproducible experiment organization.
+
+The project was developed as part of my training in computational drug discovery and computer-aided drug design.
+
+---
+
+## Author
+
+**Rahul Roktim**
+
+BPharm Student
+
+Research interests:
+
+- Computer-Aided Drug Design
+- AI-Driven Drug Discovery
+- Molecular Docking
+- Virtual Screening
+- QSAR
+- Computational Chemistry
+- Machine Learning for Drug Discovery
+
+---
+
+## Disclaimer
+
+This software is intended for research and educational use.
+
+Computational predictions and molecular docking results generated by this workflow should not be interpreted as clinical, therapeutic, or experimental evidence without appropriate scientific validation.
