@@ -75,11 +75,12 @@ protein:
 
   # Chain isolation - TARGET-SPECIFIC. Keep ONLY these chains and drop the rest,
   # so docking targets the intended protein, not a fusion tag / chaperone /
-  # binding partner. Currently set for HPV16 E6 in 4XR8 (chains F, H).
-  # UPDATE this when you change target (or set [] to keep all chains).
+  # binding partner. Set per target ONLY when isolation is needed, e.g. [F, H]
+  # for HPV16 E6 in 4XR8. Empty [] keeps all chains - the correct default for
+  # ordinary single-protein targets (do not leave a previous target's value in).
   # Safety net: if none of these chains exist in the loaded structure, the
   # pipeline keeps ALL chains and warns, so a leftover value never breaks a run.
-  keep_chains: [F, H]
+  keep_chains: []
 
   # pKa-aware receptor protonation at physiological pH (audit finding 3.1).
   # Uses PDB2PQR + PROPKA; degrades gracefully to the raw structure if PDB2PQR

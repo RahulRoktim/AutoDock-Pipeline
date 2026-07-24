@@ -108,3 +108,8 @@ visualize.pml
 *.temp
 *.bak
 ~*
+
+# ------------------------------------------------------------
+# Personal / working notes (not part of the pipeline)
+# ------------------------------------------------------------
+notebook.docx

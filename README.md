@@ -230,6 +230,98 @@ Structural interaction visualization is provided by the ProLIF LigNetwork output
 
 ---
 
+### Crystallographic Redocking Validation
+
+Before the library is screened, the docking protocol is validated by re-docking the co-crystallized reference ligand and measuring a symmetry-aware RMSD to the crystal pose.
+
+The pipeline distinguishes:
+
+- reproduction of the crystal pose as the top-ranked pose
+- reproduction only as a sampled (non-top) pose
+- targets with no co-crystal ligand, where redocking is not applicable
+
+The result gates the run, so a screen is never reported without disclosing whether its protocol can reproduce a known binding pose.
+
+---
+
+### Consensus Rescoring
+
+Docked poses can be rescored with a second scoring function and fused into a consensus ranking using Exponential Consensus Ranking.
+
+- Vinardo rescoring uses the same Vina binary (no extra installation)
+- smina and gnina are used automatically when their executables are configured
+- the Vina ranking is never replaced; a separate `consensus_report.csv` is added
+
+With only Vina available the consensus equals the Vina ranking, so the stage is safe to leave enabled.
+
+---
+
+### Physical Pose Validity
+
+Docked poses are optionally screened with PoseBusters for physical plausibility, including bond lengths, bond angles, steric clashes, and planarity.
+
+Physically implausible poses are flagged and can optionally be excluded from the consensus ranking.
+
+---
+
+### Drug-Likeness and ADMET Triage
+
+The ligand library is profiled independently of the target:
+
+- drug-likeness rule sets (Lipinski, Veber, Egan, Ghose, Muegge)
+- QED and key physicochemical descriptors
+- structural-alert catalogues (PAINS, Brenk, NIH)
+- optional ADMET-AI machine-learning endpoints (hERG, AMES, CYP, DILI, BBB, and others)
+
+Results are written to `admet_report.csv` to support multi-parameter hit prioritization.
+
+---
+
+### Retrospective Enrichment Validation
+
+For targets without a co-crystal ligand, the protocol can instead be validated by enrichment: known actives are docked against property-matched decoys through the same protocol.
+
+The validator reports ROC-AUC, enrichment factor (EF) at 1/5/10%, and BEDROC — the evidence that a screen separates binders from non-binders.
+
+---
+
+### Replicate Uncertainty Quantification
+
+The top-ranked ligands can be re-docked under multiple random seeds to quantify how robust each rank is.
+
+For every evaluated compound the pipeline reports the score mean and 95% confidence interval, the rank standard deviation, and Kendall's W for the set — distinguishing a real rank from search noise.
+
+---
+
+### Interpreted Campaign Report
+
+A single PDF merges the ranking, consensus, ADMET, interaction, and validation outputs and interprets them automatically.
+
+- assigns each compound a molecular-dynamics-readiness tier
+- names a recommended candidate with an explicit rationale
+- flags greasy, reactive, or physically invalid hits
+- states what the validation result means for the run
+
+This removes the need to cross-reference separate output files by hand.
+
+---
+
+### Robust Receptor Preparation
+
+Receptor preparation uses Meeko. When Meeko's polymer builder rejects a structure — for example disulfides, modified residues, or unusual connectivity — preparation automatically falls back to a template-free converter (ADFR `prepare_receptor` or OpenBabel) instead of aborting the run.
+
+The Meeko error and the fallback used are recorded in the preparation provenance.
+
+---
+
+### Reproducibility Manifest
+
+Every run records a machine-readable manifest containing tool and library versions, the random seed and sampling parameters, and SHA-256 hashes of the configuration and every input file.
+
+This makes a completed run traceable and repeatable.
+
+---
+
 ## Project Structure
 
 ```text
@@ -474,10 +566,15 @@ The reporting stage generates:
 ```text
 ranked_results.csv
 interaction_results.csv
+consensus_report.csv
+admet_report.csv
+uncertainty_report.csv
 Docking_Report.xlsx
 Docking_Report.json
 Docking_Report.html
 Interaction_Report.pdf
+Campaign_Report.pdf
+provenance_manifest.json
 ```
 
 Interaction-profile figures are generated in:
@@ -531,26 +628,30 @@ Predicted protein–ligand interactions are derived from computationally generat
 
 ## Current Validation Status
 
-The engineering workflow has been tested for complete automated execution from receptor and compound input through docking, interaction analysis, and report generation.
+The workflow runs end to end — from receptor and compound input through docking, interaction analysis, and report generation — and has been exercised across several protein–ligand systems.
 
-Formal docking-protocol validation through co-crystallized ligand redocking and RMSD-based pose reproduction is planned.
+Crystallographic redocking validation is now implemented. Each run re-docks the co-crystallized reference ligand, computes a symmetry-aware RMSD to the crystal pose, and gates the run on the result. On validated targets the protocol reproduces the crystal pose as the top-ranked pose; for apo targets with no reference ligand, retrospective enrichment (known actives versus property-matched decoys) is provided as the alternative validation route.
 
-Until formal redocking validation is completed, this repository should be considered a workflow-development and computational screening project rather than a validated docking protocol.
+Docking scores are treated as approximate ranking metrics, not experimental affinities. This repository remains a computational screening and workflow project and does not replace experimental validation.
 
 ---
 
 ## Planned Development
 
+Implemented since the initial release:
+
+- co-crystallized ligand redocking with RMSD-based pose reproduction
+- consensus rescoring, PoseBusters pose validity, and replicate rank-uncertainty
+- integrated drug-likeness / ADMET triage and multi-parameter hit prioritization
+- an interpreted campaign report and a reproducibility manifest
+
 Future scientific development includes:
 
-- co-crystallized ligand redocking
-- RMSD-based pose reproduction analysis
-- validation across multiple protein–ligand systems
-- docking-workflow benchmarking
-- standardized cross-pipeline data exchange
-- integration with independent QSAR workflows
-- integration with an independent ADMET profiling pipeline
-- multi-parameter hit prioritization
+- broader redocking and enrichment validation across additional protein–ligand systems
+- docking-workflow benchmarking against reference datasets
+- coupling to molecular dynamics and binding free-energy estimation (MM-PBSA / MM-GBSA)
+- an orthogonal machine-learning rescorer at screening scale
+- standardized cross-pipeline data exchange and QSAR integration
 
 ---
 
