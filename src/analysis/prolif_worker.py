@@ -1,10 +1,37 @@
 import argparse
 import json
+import warnings
 from pathlib import Path
 
 from rdkit import Chem
 from meeko import PDBQTMolecule, RDKitMolCreate
 import prolif as plf
+
+# Diagnostic fix C (root cause): the native worker crash observed on some
+# poses (non-zero OS exit, e.g. Windows 0xC000... codes recorded in
+# interaction_failures.csv) coincided with MDAnalysis >= 2.8. Surface a clear,
+# non-fatal warning so the fragile dependency is visible in the worker's own
+# stderr; pin MDAnalysis < 2.8 in the interaction_analysis environment if the
+# crashes persist. Wrapped so a missing/renamed MDAnalysis never breaks import.
+try:
+    import MDAnalysis as _mda
+
+    _mda_major_minor = tuple(
+        int(part)
+        for part in str(_mda.__version__).split(".")[:2]
+        if part.isdigit()
+    )
+
+    if _mda_major_minor >= (2, 8):
+        warnings.warn(
+            f"MDAnalysis {_mda.__version__} detected. ProLIF interaction "
+            "analysis has shown intermittent native crashes with "
+            "MDAnalysis >= 2.8 on some docked poses; pin MDAnalysis < 2.8 in "
+            "the interaction_analysis environment if analysis fails.",
+            RuntimeWarning,
+        )
+except Exception:
+    pass
 
 
 STANDARD_AMINO_ACIDS = {

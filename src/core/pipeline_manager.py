@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from src.core.logger import PipelineLogger
 from src.core.config_loader import ConfigLoader
 from src.core.run_archiver import RunArchiver
@@ -36,7 +38,7 @@ from src.visualization.pymol_generator import PyMOLGenerator
 
 class PipelineManager:
 
-    def __init__(self):
+    def __init__(self, config_dir="config", overrides=None):
 
         self.logger = (
             PipelineLogger()
@@ -44,8 +46,96 @@ class PipelineManager:
         )
 
         self.config = (
-            ConfigLoader()
+            ConfigLoader(config_dir)
             .get()
+        )
+
+        if overrides:
+            self._apply_overrides(overrides)
+
+    def _apply_overrides(self, overrides):
+        """Apply CLI input overrides (protein / ligands / compound list) on top
+        of the loaded config, so a run can target any inputs without editing
+        config.yaml."""
+
+        paths = self.config.setdefault("paths", {})
+        ligands_cfg = self.config.setdefault("ligands", {})
+
+        if overrides.get("protein"):
+            paths["protein"] = overrides["protein"]
+            self.logger.info("[override] protein -> %s", overrides["protein"])
+
+        if overrides.get("ligands"):
+            # A ready SDF: dock it directly and do NOT let the fetcher
+            # overwrite it.
+            paths["ligands"] = overrides["ligands"]
+            ligands_cfg["source"] = "sdf"
+            self.logger.info(
+                "[override] ligands (SDF, no fetch) -> %s", overrides["ligands"]
+            )
+
+        if overrides.get("compounds"):
+            # A PubChem CID list: fetch these into ligands.sdf.
+            paths["compound_list"] = overrides["compounds"]
+            ligands_cfg["source"] = "pubchem"
+            self.logger.info(
+                "[override] compound list (PubChem fetch) -> %s",
+                overrides["compounds"],
+            )
+
+    def _enforce_validation_gate(
+        self,
+        validation_result,
+        enforcement,
+        rmsd_threshold,
+    ):
+        """Gate screening on crystallographic redocking (diagnostic fix B).
+
+        Redocking is the ground-truth control: if the protocol cannot
+        reproduce a known crystal pose to < threshold RMSD, the poses for
+        unknown library ligands are not interpretable. Historically this ran
+        only AFTER screening and merely printed a warning. This gate runs it
+        up front.
+
+        enforcement="strict" aborts the run on failure; "warn" logs and
+        continues. A structure with no credible co-crystal ligand cannot be
+        gated this way (NOT_APPLICABLE) and is allowed through with a warning.
+        """
+        status = validation_result.get("status")
+        rmsd = validation_result.get("rmsd_validation") or {}
+        top = rmsd.get("top_pose_rmsd_angstrom")
+        best = rmsd.get("best_pose_rmsd_angstrom")
+
+        if status in {"VALIDATED_TOP_RANKED", "VALIDATED_SAMPLING_ONLY"}:
+            self.logger.info(
+                "Redocking gate PASSED (status=%s, top=%s A, best=%s A).",
+                status, top, best,
+            )
+            return
+
+        if status == "NOT_APPLICABLE":
+            self.logger.warning(
+                "Redocking gate NOT APPLICABLE (no credible co-crystal "
+                "ligand). Proceeding without redocking validation; an "
+                "alternative validation strategy is required."
+            )
+            return
+
+        message = (
+            "Redocking validation FAILED before screening "
+            f"(status={status}, top_pose_rmsd={top} A, "
+            f"best_pose_rmsd={best} A; pass requires < {rmsd_threshold} A). "
+            "The docking protocol cannot reproduce the crystallographic pose, "
+            "so screening rankings would not be trustworthy. Check the search "
+            "box (box_mode=reference_ligand), receptor preparation (stray "
+            "HETATM/waters, loop gaps), and pocket selection, then re-validate."
+        )
+
+        if enforcement == "strict":
+            raise RuntimeError("[VALIDATION GATE] " + message)
+
+        self.logger.warning(
+            "[VALIDATION GATE] %s (enforcement=warn: continuing).", message
         )
 
     def run(self):
@@ -80,9 +170,31 @@ class PipelineManager:
             len(protein_qc["protonation"].get("backbone_gaps", [])),
         )
 
-        raw_ligand_sdf = LigandFetcher(
-            self.config
-        ).run()
+        # Ligand input: fetch PubChem CIDs, or use a provided SDF directly.
+        # source=sdf means "the user supplied ligands.sdf" -> never overwrite it
+        # (previously the fetcher always ran and clobbered any hand-made SDF).
+        ligand_source = str(
+            self.config.get("ligands", {}).get("source", "pubchem")
+        ).lower()
+        ligands_path = Path(
+            self.config.get("paths", {}).get(
+                "ligands", "data/ligands/ligands.sdf"
+            )
+        )
+
+        if ligand_source == "sdf":
+            if not ligands_path.is_file():
+                raise FileNotFoundError(
+                    f"ligands.source is 'sdf' but no ligand file was found at "
+                    f"{ligands_path}. Provide that SDF, or set ligands.source "
+                    f"to 'pubchem' to fetch from compound_list.txt."
+                )
+            self.logger.info(
+                "Using provided ligand SDF (no PubChem fetch): %s", ligands_path
+            )
+            raw_ligand_sdf = ligands_path
+        else:
+            raw_ligand_sdf = LigandFetcher(self.config).run()
 
         receptor = ProteinConverter(
             self.config,
@@ -106,6 +218,38 @@ class PipelineManager:
             self.config,
             input_sdf=standardized_ligand_sdf,
         ).run()
+
+        # --- Pre-screening redocking gate (diagnostic fix B) ---------------
+        # Optionally validate the docking protocol against the crystallographic
+        # pose BEFORE spending compute on the library. Defaults preserve the
+        # legacy behaviour (gate off, validation still runs at the end).
+        validation_cfg = self.config.get("validation", {}) or {}
+        gate_enabled = bool(
+            validation_cfg.get("pre_screen_gate", False)
+        )
+        enforcement = str(
+            validation_cfg.get("enforcement", "warn")
+        ).lower()
+        rmsd_threshold = float(
+            validation_cfg.get("rmsd_threshold_angstrom", 2.0)
+        )
+
+        validation_result = None
+        if gate_enabled:
+            self.logger.info(
+                "Pre-screening redocking gate ENABLED "
+                "(enforcement=%s, threshold=%.2f A)",
+                enforcement,
+                rmsd_threshold,
+            )
+            validation_result = ValidationManager(
+                self.config
+            ).run()
+            self._enforce_validation_gate(
+                validation_result,
+                enforcement,
+                rmsd_threshold,
+            )
 
         docking_box = PocketDetector(
             self.config
@@ -201,16 +345,83 @@ class PipelineManager:
             ranked_results,
         ).generate()
 
+        # Additive consensus rescoring layer (research-grade). Fully guarded:
+        # it writes an extra consensus_report.csv and never mutates the primary
+        # Vina outputs, so any failure here cannot break a completed screen.
+        try:
+            rescoring_cfg = self.config.get("rescoring", {}) or {}
+            if rescoring_cfg.get("enabled", True):
+                from src.rescoring.rescoring_manager import (
+                    RescoringManager,
+                )
+                RescoringManager(self.config).run(
+                    ranked_results,
+                    receptor,
+                )
+        except Exception as error:
+            self.logger.warning(
+                "Consensus rescoring stage skipped (non-fatal): %s",
+                error,
+            )
+
+        # ADMET / drug-likeness profiling of the library (guarded, non-fatal,
+        # ligand-only so target-agnostic).
+        try:
+            admet_cfg = self.config.get("admet", {}) or {}
+            if admet_cfg.get("enabled", True):
+                from src.chemistry.admet_filter import AdmetProfiler
+                AdmetProfiler(self.config).run()
+        except Exception as error:
+            self.logger.warning(
+                "ADMET profiling stage skipped (non-fatal): %s",
+                error,
+            )
+
+        # Replicate uncertainty quantification (guarded, non-fatal). Re-docks
+        # the top-K under multiple seeds for score 95% CI + rank stability.
+        # docking.replicates == 1 makes this a no-op (single-seed run unchanged).
+        try:
+            docking_cfg = self.config.get("docking", {}) or {}
+            if int(docking_cfg.get("replicates", 1)) > 1:
+                from src.validation.docking_replicates import DockingReplicates
+                DockingReplicates(self.config).run(
+                    ranked_results,
+                    ligands,
+                    receptor,
+                    docking_box,
+                )
+        except Exception as error:
+            self.logger.warning(
+                "Replicate uncertainty stage skipped (non-fatal): %s",
+                error,
+            )
+
+        # Reproducibility manifest (guarded, non-fatal): versions, seeds,
+        # config + input hashes, platform. Cheap FAIR-data insurance.
+        try:
+            reporting_cfg = self.config.get("reporting", {}) or {}
+            if reporting_cfg.get("provenance", True):
+                from src.core.provenance import ProvenanceManifest
+                ProvenanceManifest(self.config).generate()
+        except Exception as error:
+            self.logger.warning(
+                "Provenance manifest stage skipped (non-fatal): %s",
+                error,
+            )
+
         print()
         print("=" * 70)
         print("Automatic Docking Validation")
         print("=" * 70)
 
-        validation_result = (
-            ValidationManager(
-                self.config
-            ).run()
-        )
+        # Reuse the gate's redocking result when it already ran, so the
+        # reference ligand is not redocked twice in a gated run.
+        if validation_result is None:
+            validation_result = (
+                ValidationManager(
+                    self.config
+                ).run()
+            )
 
         print()
         print("=" * 70)
@@ -243,17 +454,17 @@ class PipelineManager:
 
             print(
                 "RMSD status      : "
-                f"{rmsd_result.get('validation_status')}"
+                f"{rmsd_result.get('status')}"
             )
 
             print(
                 "Top pose RMSD    : "
-                f"{rmsd_result.get('top_pose_rmsd')} A"
+                f"{rmsd_result.get('top_pose_rmsd_angstrom')} A"
             )
 
             print(
                 "Best pose RMSD   : "
-                f"{rmsd_result.get('best_pose_rmsd')} A"
+                f"{rmsd_result.get('best_pose_rmsd_angstrom')} A"
             )
 
         if (
@@ -312,6 +523,20 @@ class PipelineManager:
             )
 
         print("=" * 70)
+
+        # Single interpreted campaign report (guarded, non-fatal): merges every
+        # output into one PDF with automatic interpretation and an MD-candidate
+        # recommendation. Runs last so it can read the validation result too.
+        try:
+            reporting_cfg = self.config.get("reporting", {}) or {}
+            if reporting_cfg.get("campaign_pdf", True):
+                from src.reporting.campaign_report import CampaignReport
+                CampaignReport(self.config).generate()
+        except Exception as error:
+            self.logger.warning(
+                "Campaign report stage skipped (non-fatal): %s",
+                error,
+            )
 
         self.logger.info(
             "=" * 70

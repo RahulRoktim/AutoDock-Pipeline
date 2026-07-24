@@ -60,6 +60,33 @@ flowchart TD
   audit per-molecule failures instead of aborting the batch.
 - **Multiple report formats.** CSV, Excel, JSON, and HTML, plus PyMOL
   visualization scripts.
+- **Consensus rescoring.** An optional additive layer rescores Vina poses with a
+  second function (Vinardo out of the box; smina/gnina if installed) and fuses
+  ranks by Exponential Consensus Ranking. It never replaces the Vina ranking —
+  it only adds `consensus_report.csv`, and is a no-op when only Vina is present.
+- **Physical pose validity.** An optional PoseBusters gate flags physically
+  impossible poses; it degrades gracefully to "skipped" if the package is absent.
+- **Drug-likeness & ADMET triage.** Target-agnostic profiling of the library
+  (Lipinski/Veber/Egan/Ghose/Muegge, QED, PAINS/Brenk/NIH structural alerts) with
+  an optional ADMET-AI ML endpoint panel (hERG, AMES, CYP, DILI, BBB, …).
+- **Retrospective enrichment.** A separate validator docks known actives against
+  property-matched decoys through the same protocol and reports ROC-AUC, EF and
+  BEDROC — the evidence a screen actually separates binders from non-binders.
+- **Rank uncertainty (research-grade).** Optional replicate docking under
+  multiple RNG seeds reports score mean ± 95 % CI, rank stability and Kendall's W,
+  answering "is this rank real, or seed noise?".
+- **Interpreted campaign report.** A single PDF merges ranking, consensus, ADMET,
+  interactions and validation, auto-interprets them (MD-readiness tiers,
+  best-candidate rationale, validation meaning, pocket caveats) and names what to
+  advance to molecular dynamics.
+- **Robust receptor prep.** If Meeko's polymer builder rejects a structure
+  (disulfides / modified residues / unusual connectivity), preparation
+  automatically falls back to a template-free converter (ADFR `prepare_receptor`
+  or OpenBabel) instead of aborting the whole run — the failure and the fallback
+  used are recorded in provenance.
+- **Reproducibility manifest.** Every run records tool/library versions, seeds,
+  and SHA-256 hashes of the config and every input file to
+  `provenance_manifest.json` (+ a human-readable `.txt`).
 
 ## Installation
 
@@ -117,7 +144,10 @@ output/
 ├── pdbqt/         prepared receptor & ligand PDBQT files
 ├── docking/       Vina poses, failure audit, docking summary
 ├── interactions/  per-ligand interaction analyses
-└── reports/       CSV / Excel / JSON / HTML result tables
+├── validation/    redocking RMSD control · enrichment metrics
+└── reports/       tables (CSV/Excel/JSON/HTML) · consensus_report.csv ·
+                   admet_report.csv · uncertainty_report.csv ·
+                   provenance_manifest.json · Campaign_Report.pdf
 ```
 
 ## Validation & reproducibility
@@ -144,14 +174,19 @@ ligands are protonated to the correct charge state at pH 7.4).
 
 Stated honestly, as a research tool should:
 
-- The search box is currently a fixed-size cube centered on the top predicted
-  pocket. Deriving the box from pocket geometry is planned (see the audit).
+- The search box defaults to the co-crystal reference-ligand envelope when one
+  exists (the same geometry redocking validates), and falls back to an adaptive
+  P2Rank-pocket box for apo/novel targets; a fixed cube and an explicit manual
+  box centre are also selectable.
 - One protomer/conformer per ligand is docked by default; multi-protomer
   enumeration is available but off by default.
-- Redocking validation requires a co-crystallized reference ligand; without one,
-  the protocol cannot be crystallographically validated for that target.
+- Redocking validation requires a co-crystallized reference ligand; for apo
+  targets, validate instead by retrospective **enrichment** (known actives vs
+  property-matched decoys), which the pipeline supports.
 - Docking scores are approximate binding free energies and should be treated as
-  a ranking/enrichment signal, not quantitative affinities.
+  a ranking/enrichment signal, not quantitative affinities. Scores are biased
+  toward large, lipophilic molecules — consensus rescoring, ADMET triage and
+  replicate rank-uncertainty are provided to counterbalance this.
 
 ## Project structure
 

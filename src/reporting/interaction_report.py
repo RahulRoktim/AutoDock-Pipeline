@@ -124,6 +124,23 @@ class InteractionReport:
 
         return ligand
 
+    @staticmethod
+    def _is_measured(result):
+        """True when interactions were actually computed for this pose.
+
+        ANALYSIS_FAILED means the ProLIF/MDAnalysis worker crashed, so the
+        interaction counts are UNKNOWN, not zero (diagnostic fix C).
+        """
+        return (
+            result.get("interactions_measured", True)
+            and result.get("status") != "ANALYSIS_FAILED"
+        )
+
+    @staticmethod
+    def _cell(result, field, measured):
+        """Interaction cell value, or 'NA' when the analysis did not run."""
+        return result.get(field, "") if measured else "NA"
+
     def validate(self):
 
         if not self.interactions:
@@ -209,6 +226,8 @@ class InteractionReport:
 
             for result in self.interactions:
 
+                measured = self._is_measured(result)
+
                 writer.writerow(
                     {
                         "rank":
@@ -226,42 +245,62 @@ class InteractionReport:
                                 "",
                             ),
                         "hydrogen_bonds":
-                            result[
-                                "hydrogen_bonds"
-                            ],
+                            self._cell(
+                                result,
+                                "hydrogen_bonds",
+                                measured,
+                            ),
                         "hydrophobic_contacts":
-                            result[
-                                "hydrophobic_contacts"
-                            ],
+                            self._cell(
+                                result,
+                                "hydrophobic_contacts",
+                                measured,
+                            ),
                         "pi_pi_stacking":
-                            result[
-                                "pi_pi_stacking"
-                            ],
+                            self._cell(
+                                result,
+                                "pi_pi_stacking",
+                                measured,
+                            ),
                         "pi_cation":
-                            result[
-                                "pi_cation"
-                            ],
+                            self._cell(
+                                result,
+                                "pi_cation",
+                                measured,
+                            ),
                         "salt_bridges":
-                            result[
-                                "salt_bridges"
-                            ],
+                            self._cell(
+                                result,
+                                "salt_bridges",
+                                measured,
+                            ),
                         "metal_complexes":
-                            result[
-                                "metal_complexes"
-                            ],
+                            self._cell(
+                                result,
+                                "metal_complexes",
+                                measured,
+                            ),
                         "halogen_bonds":
-                            result[
-                                "halogen_bonds"
-                            ],
+                            self._cell(
+                                result,
+                                "halogen_bonds",
+                                measured,
+                            ),
                         "total_interactions":
-                            result[
-                                "interaction_score"
-                            ],
+                            (
+                                result.get(
+                                    "interaction_score",
+                                    "",
+                                )
+                                if measured
+                                else "NA"
+                            ),
                         "binding_residues":
                             "; ".join(
-                                result[
-                                    "binding_residues"
-                                ]
+                                result.get(
+                                    "binding_residues",
+                                    [],
+                                )
                             ),
                         "pose_analyzed":
                             result.get(
@@ -547,10 +586,10 @@ class InteractionReport:
                             "",
                         )
                     ),
-                    str(
-                        result[
-                            "interaction_score"
-                        ]
+                    (
+                        str(result["interaction_score"])
+                        if self._is_measured(result)
+                        else "NA"
                     ),
                 ]
             )
@@ -705,9 +744,11 @@ class InteractionReport:
                 ],
                 [
                     "Total Interactions",
-                    result[
-                        "interaction_score"
-                    ],
+                    (
+                        result["interaction_score"]
+                        if self._is_measured(result)
+                        else "NA"
+                    ),
                 ],
                 [
                     "Binding Residues",

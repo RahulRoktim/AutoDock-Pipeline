@@ -7,6 +7,12 @@ from pathlib import Path
 
 class InteractionAnalyzer:
 
+    # ProLIF/MDAnalysis can crash natively (non-zero OS exit, e.g. Windows
+    # 0xC000... codes) on individual poses; those crashes are frequently
+    # transient, so each pose is attempted up to this many times before it is
+    # recorded as ANALYSIS_FAILED (diagnostic fix C).
+    MAX_ANALYSIS_ATTEMPTS = 3
+
     def __init__(
         self,
         results,
@@ -29,11 +35,27 @@ class InteractionAnalyzer:
             / "prolif_worker.py"
         )
 
-        self.receptor = (
+        # Use the SAME receptor that was docked: the chain-isolated, ligand-free
+        # protein (receptor_protein_only.pdb). Otherwise interactions are scored
+        # against the full raw structure and get attributed to chains that were
+        # dropped before docking (e.g. a fusion tag), which is misleading. Falls
+        # back to the raw receptor when the cleaned copy is absent.
+        cleaned_receptor = (
+            self.project_root
+            / "output"
+            / "pdbqt"
+            / "receptor_protein_only.pdb"
+        )
+        raw_receptor = (
             self.project_root
             / "data"
             / "proteins"
             / "receptor.pdb"
+        )
+        self.receptor = (
+            cleaned_receptor
+            if cleaned_receptor.exists()
+            else raw_receptor
         )
 
         self.interaction_python = (
@@ -132,45 +154,72 @@ class InteractionAnalyzer:
             ),
         ]
 
-        process = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            cwd=str(
-                self.project_root
-            ),
-        )
+        # Retry the worker on failure: native ProLIF/MDAnalysis crashes are
+        # often transient, and a single retry recovers many of them without
+        # discarding the pose as ANALYSIS_FAILED (diagnostic fix C).
+        last_returncode = None
+        last_stderr = "Unknown ProLIF worker error"
 
-        if process.stdout:
+        for attempt in range(1, self.MAX_ANALYSIS_ATTEMPTS + 1):
 
-            print(
-                process.stdout.strip()
+            process = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                cwd=str(
+                    self.project_root
+                ),
             )
 
-        if process.returncode != 0:
+            if process.stdout:
 
-            error_message = (
+                print(
+                    process.stdout.strip()
+                )
+
+            last_returncode = process.returncode
+
+            last_stderr = (
                 process.stderr.strip()
                 if process.stderr
                 else
                 "Unknown ProLIF worker error"
             )
 
+            if (
+                process.returncode == 0
+                and output_file.exists()
+            ):
+
+                break
+
+            # Remove any stale/partial output before the next attempt.
+            if output_file.exists():
+
+                try:
+                    output_file.unlink()
+                except OSError:
+                    pass
+
+            if attempt < self.MAX_ANALYSIS_ATTEMPTS:
+
+                print(
+                    f"  interaction worker attempt {attempt}/"
+                    f"{self.MAX_ANALYSIS_ATTEMPTS} failed "
+                    f"(exit {process.returncode}) for {pose.name}; "
+                    "retrying..."
+                )
+
+        else:
+
             raise RuntimeError(
                 "\n"
                 "Interaction analysis failed\n"
                 f"Pose: {pose.name}\n"
                 f"Worker exit code: "
-                f"{process.returncode}\n"
-                f"{error_message}"
-            )
-
-        if not output_file.exists():
-
-            raise RuntimeError(
-                "Interaction worker completed "
-                "without creating output: "
-                f"{output_file}"
+                f"{last_returncode}\n"
+                f"Attempts: {self.MAX_ANALYSIS_ATTEMPTS}\n"
+                f"{last_stderr}"
             )
 
         with open(
@@ -337,6 +386,12 @@ class InteractionAnalyzer:
             "fingerprint_file": None,
             "lignetwork_file": None,
             "status": "ANALYSIS_FAILED",
+            # Discriminates a crashed/undetermined analysis from a genuine
+            # measured zero. Reports render this as "NA", and any
+            # interaction-weighted ranking must treat it as UNKNOWN, never 0
+            # (diagnostic fix C: this conflation produced the false
+            # "ghost interaction" reading of the AKT1 sub -9 kcal/mol hits).
+            "interactions_measured": False,
         }
 
     def _write_failure_report(self, failures):
@@ -395,6 +450,9 @@ class InteractionAnalyzer:
                     zero_interaction_count += 1
 
                 ligand.update(interaction)
+                # A real analysis ran (the score is a measured value, which may
+                # legitimately be zero). Distinguishes this from ANALYSIS_FAILED.
+                ligand["interactions_measured"] = True
                 interaction_results.append(ligand.copy())
 
             except Exception as error:

@@ -62,8 +62,25 @@ class BatchDocking:
         # Hard wall-clock limit per ligand so a single pathological input can
         # never hang the whole screen. On timeout the ligand is failed and the
         # batch continues.
+        docking_cfg = config.get("docking", {}) or {}
         self.timeout = int(
-            (config.get("docking", {}) or {}).get("timeout_seconds", 600)
+            docking_cfg.get("timeout_seconds", 600)
+        )
+
+        # "Dock anything" recovery: highly flexible ligands (e.g. macrocycles
+        # whose rings Meeko opens into many rotatable bonds) can exceed the
+        # per-ligand timeout at full exhaustiveness. Instead of dropping them,
+        # retry once at reduced exhaustiveness with an extended timeout, and
+        # record that the fallback protocol was used (kept transparent for
+        # reproducibility / publication).
+        self.timeout_retry = bool(
+            docking_cfg.get("timeout_retry", True)
+        )
+        self.timeout_retry_exhaustiveness = int(
+            docking_cfg.get("timeout_retry_exhaustiveness", 8)
+        )
+        self.timeout_retry_multiplier = float(
+            docking_cfg.get("timeout_retry_multiplier", 2.0)
         )
 
     def _build_command(self, ligand, output_pose):
@@ -172,56 +189,15 @@ class BatchDocking:
             "VINA_EXECUTION_ERROR"
         )
 
-    def dock_one(
+    def _classify_completed_run(
         self,
+        result,
         ligand,
+        output_pose,
+        atom_types,
+        fallback_protocol=None,
     ):
-
-        ligand = Path(ligand)
-
-        output_pose = (
-            self.output_dir
-            / f"{ligand.stem}_pose.pdbqt"
-        )
-
-        if output_pose.exists():
-
-            output_pose.unlink()
-
-        atom_types = (
-            self._read_pdbqt_atom_types(
-                ligand
-            )
-        )
-
-        command = self._build_command(
-            ligand=ligand,
-            output_pose=output_pose,
-        )
-
-        try:
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=self.timeout,
-            )
-        except subprocess.TimeoutExpired:
-            return {
-                "status": "FAILED",
-                "ligand": ligand.name,
-                "ligand_path": str(ligand),
-                "pose": None,
-                "return_code": None,
-                "failure_type": "VINA_TIMEOUT",
-                "atom_types": atom_types,
-                "stdout": "",
-                "stderr": (
-                    f"Vina exceeded the {self.timeout}s per-ligand timeout "
-                    "and was terminated."
-                ),
-            }
+        """Turn a completed (non-timed-out) Vina run into a result record."""
 
         if result.returncode != 0:
 
@@ -305,7 +281,128 @@ class BatchDocking:
                 result.stdout.strip(),
             "stderr":
                 result.stderr.strip(),
+            "fallback_protocol":
+                fallback_protocol,
         }
+
+    def _timeout_failure(self, ligand, atom_types, message):
+        return {
+            "status": "FAILED",
+            "ligand": ligand.name,
+            "ligand_path": str(ligand),
+            "pose": None,
+            "return_code": None,
+            "failure_type": "VINA_TIMEOUT",
+            "atom_types": atom_types,
+            "stdout": "",
+            "stderr": message,
+        }
+
+    def dock_one(
+        self,
+        ligand,
+    ):
+
+        ligand = Path(ligand)
+
+        output_pose = (
+            self.output_dir
+            / f"{ligand.stem}_pose.pdbqt"
+        )
+
+        if output_pose.exists():
+
+            output_pose.unlink()
+
+        atom_types = (
+            self._read_pdbqt_atom_types(
+                ligand
+            )
+        )
+
+        command = self._build_command(
+            ligand=ligand,
+            output_pose=output_pose,
+        )
+
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=self.timeout,
+            )
+        except subprocess.TimeoutExpired:
+
+            if not self.timeout_retry:
+                return self._timeout_failure(
+                    ligand,
+                    atom_types,
+                    f"Vina exceeded the {self.timeout}s per-ligand timeout "
+                    "and was terminated.",
+                )
+
+            # "Dock anything" recovery: retry once at reduced exhaustiveness
+            # with an extended timeout so a slow, highly flexible ligand is
+            # docked rather than dropped.
+            retry_timeout = int(
+                self.timeout * self.timeout_retry_multiplier
+            )
+
+            print(
+                f"  {ligand.name}: timed out at exhaustiveness "
+                f"{self.engine.exhaustiveness}; retrying at exhaustiveness "
+                f"{self.timeout_retry_exhaustiveness} "
+                f"(timeout {retry_timeout}s)..."
+            )
+
+            if output_pose.exists():
+                output_pose.unlink(missing_ok=True)
+
+            retry_command = self.engine.build_command(
+                receptor=self.receptor,
+                ligand=ligand,
+                docking_box=self.box,
+                output_pose=output_pose,
+                exhaustiveness=self.timeout_retry_exhaustiveness,
+            )
+
+            try:
+                retry_result = subprocess.run(
+                    retry_command,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=retry_timeout,
+                )
+            except subprocess.TimeoutExpired:
+                return self._timeout_failure(
+                    ligand,
+                    atom_types,
+                    f"Vina exceeded the {self.timeout}s timeout and the "
+                    f"{retry_timeout}s reduced-exhaustiveness retry "
+                    f"(exhaustiveness {self.timeout_retry_exhaustiveness}) "
+                    "also timed out.",
+                )
+
+            return self._classify_completed_run(
+                retry_result,
+                ligand,
+                output_pose,
+                atom_types,
+                fallback_protocol=(
+                    "reduced_exhaustiveness="
+                    f"{self.timeout_retry_exhaustiveness}"
+                ),
+            )
+
+        return self._classify_completed_run(
+            result,
+            ligand,
+            output_pose,
+            atom_types,
+        )
 
     def _write_failure_csv(
         self,
@@ -403,12 +500,24 @@ class BatchDocking:
                 + 1
             )
 
+        recovered = [
+            success["ligand"]
+            for success in successes
+            if success.get("fallback_protocol")
+        ]
+
         summary = {
             "attempted":
                 attempted,
 
             "successful":
                 len(successes),
+
+            "recovered_via_timeout_retry":
+                recovered,
+
+            "recovered_count":
+                len(recovered),
 
             "failed":
                 len(failures),
@@ -500,7 +609,12 @@ class BatchDocking:
         for result in results:
             if result["status"] == "SUCCESS":
                 successes.append(
-                    {"ligand": result["ligand"], "pose": result["pose"]}
+                    {
+                        "ligand": result["ligand"],
+                        "pose": result["pose"],
+                        "fallback_protocol":
+                            result.get("fallback_protocol"),
+                    }
                 )
             else:
                 failures.append(result)
@@ -572,6 +686,14 @@ class BatchDocking:
             f"Count reconciled: "
             f"{summary['reconciled']}"
         )
+
+        if summary.get("recovered_count"):
+
+            print(
+                f"Recovered (retry): "
+                f"{summary['recovered_count']} at reduced exhaustiveness "
+                f"[{', '.join(summary['recovered_via_timeout_retry'])}]"
+            )
 
         if failures:
 

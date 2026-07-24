@@ -42,40 +42,33 @@ class CocrystalDetector:
 
     MIN_HEAVY_ATOMS = 8
 
+    # Crystallisation additives, buffers, cryoprotectants, ions and sugars that
+    # must NEVER be auto-selected as the "drug" reference ligand. The previous
+    # list lacked sugars, so glucose (GLC, >=8 heavy atoms) in a maltose-binding
+    # fusion tag was picked as the reference and the box landed on the tag. The
+    # user can extend this via validation.ligand_ignore_extra or force-allow a
+    # code (e.g. a genuine sugar substrate) via validation.ligand_allow.
     COMMON_SOLVENT_AND_ION_CODES = {
-        "HOH",
-        "WAT",
-        "DOD",
-        "NA",
-        "K",
-        "CL",
-        "CA",
-        "MG",
-        "ZN",
-        "MN",
-        "FE",
-        "CU",
-        "CO",
-        "NI",
-        "CD",
-        "HG",
-        "SO4",
-        "PO4",
-        "NO3",
-        "ACT",
-        "ACE",
-        "EDO",
-        "GOL",
-        "PEG",
-        "PG4",
-        "PGE",
-        "MPD",
-        "DMS",
-        "FMT",
-        "TRS",
-        "MES",
-        "HEP",
-        "BME",
+        # water
+        "HOH", "WAT", "DOD",
+        # monatomic ions / metals
+        "NA", "K", "LI", "RB", "CS", "MG", "CA", "SR", "BA", "ZN", "MN",
+        "FE", "FE2", "CU", "CU1", "NI", "CO", "3CO", "CD", "HG", "PB", "PT",
+        "AU", "AG", "CL", "BR", "IOD", "F", "XE", "KR",
+        # polyatomic ions / small acids
+        "SO4", "PO4", "PI", "PO3", "2HP", "NO3", "NO2", "CO3", "BO3", "SCN",
+        "AZI", "NH4", "OH", "ACT", "ACY", "FMT", "BEZ", "OXL", "CIT", "FLC",
+        "TLA", "TAR", "MLA", "MLI", "EPE", "SIN",
+        # cryoprotectants / precipitants / organics
+        "GOL", "EDO", "PEG", "PGE", "PG4", "PG0", "P6G", "1PE", "2PE", "PE4",
+        "PE8", "7PE", "12P", "15P", "MPD", "MRD", "BU3", "IPA", "DMS", "DMF",
+        "ACN", "EOH", "TFA", "BME", "DTT", "TCE", "SPD", "SPM", "TRS", "BTB",
+        "BIS", "MES", "CAC", "IMD", "NHE", "B3P", "PGO",
+        # sugars / carbohydrates (frequent cryoprotectants + lectin/MBP ligands)
+        "GLC", "BGC", "GLA", "GAL", "MAN", "BMA", "NAG", "NDG", "NGA", "A2G",
+        "FUC", "FUL", "FCA", "FCB", "XYS", "XYP", "LXC", "RIB", "RIP", "ARA",
+        "ARB", "FRU", "FUB", "TAG", "SOR", "SUC", "MAL", "MLR", "CBI", "LAT",
+        "LBT", "TRE", "RAM", "GCU", "BDP", "IDS", "MMA", "G6P", "G1P", "F6P",
     }
 
     def __init__(
@@ -250,6 +243,38 @@ class CocrystalDetector:
 
         return groups
 
+    def _ignore_codes(self):
+        """Additive ignore-set, extended/overridden by config.
+
+        validation.ligand_ignore_extra adds codes; validation.ligand_allow
+        force-allows codes (e.g. a genuine sugar substrate you DO want treated
+        as the reference ligand).
+        """
+        cfg = (self.config or {}).get("validation", {}) or {}
+        extra = {
+            str(c).strip().upper()
+            for c in (cfg.get("ligand_ignore_extra") or [])
+            if str(c).strip()
+        }
+        allow = {
+            str(c).strip().upper()
+            for c in (cfg.get("ligand_allow") or [])
+            if str(c).strip()
+        }
+        return (self.COMMON_SOLVENT_AND_ION_CODES | extra) - allow
+
+    def _count_protein_chains(self):
+        chains = set()
+        with self.receptor.open(
+            "r", encoding="utf-8", errors="replace"
+        ) as handle:
+            for line in handle:
+                if line.startswith("ATOM"):
+                    chain = line[21:22].strip()
+                    if chain:
+                        chains.add(chain)
+        return sorted(chains)
+
     def _is_candidate(
         self,
         residue_name,
@@ -260,10 +285,7 @@ class CocrystalDetector:
 
             return False
 
-        if (
-            residue_name
-            in self.COMMON_SOLVENT_AND_ION_CODES
-        ):
+        if residue_name in self._ignore_codes():
 
             return False
 
@@ -627,6 +649,8 @@ class CocrystalDetector:
             ranked_candidates
         )
 
+        protein_chains = self._count_protein_chains()
+
         selected_candidate = None
         selected_instance = None
 
@@ -647,6 +671,8 @@ class CocrystalDetector:
                 self.receptor.name,
             "mode":
                 mode,
+            "protein_chains":
+                protein_chains,
             "candidate_instance_count":
                 len(
                     candidate_instances
@@ -773,6 +799,36 @@ class CocrystalDetector:
                         "| instances="
                         f"{candidate['instance_count']}"
                     )
+
+        # Robustness guidance: multi-chain complexes and ligand-free structures
+        # are exactly where auto pocket detection can target the wrong site
+        # (fusion tag, crystallisation additive, binding partner). Warn and point
+        # the user at the explicit overrides rather than guessing silently.
+        if len(protein_chains) >= 2:
+            print()
+            print("!" * 60)
+            if mode == "APO":
+                print(
+                    "WARNING: no drug-like co-crystal ligand was found, and "
+                    f"this structure has {len(protein_chains)} protein chains "
+                    f"({', '.join(protein_chains)})."
+                )
+                print(
+                    "Blind pocket detection may target the wrong chain / site "
+                    "(a fusion tag or a binding partner)."
+                )
+            else:
+                print(
+                    f"NOTE: multi-chain complex ({len(protein_chains)} chains: "
+                    f"{', '.join(protein_chains)}). Verify the selected pocket "
+                    "is on your intended target, not a tag or partner."
+                )
+            print(
+                "To pin the target explicitly (recommended), set in config:"
+            )
+            print("  protein: {keep_chains: [<target chains>]}")
+            print("  docking: {box_center: [x, y, z]}   # your site")
+            print("!" * 60)
 
         print()
 

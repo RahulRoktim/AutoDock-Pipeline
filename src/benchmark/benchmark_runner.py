@@ -97,6 +97,35 @@ class BenchmarkRunner:
             exist_ok=True,
         )
 
+    def _reset_shared_validation_output(
+        self,
+    ):
+        """Wipe the shared, transient validation working tree between cases.
+
+        ValidationManager / RedockingValidator / CocrystalExtractor all write
+        to the single global ``output/validation`` tree. If it is not reset
+        between benchmark cases, a case that does NOT regenerate a given
+        artifact silently inherits the previous case's evidence. In particular
+        an APO case short-circuits before redocking, so the stale
+        ``output/validation/redocking`` directory from the preceding co-crystal
+        case is still present and _archive_validation_output copies it into the
+        APO case's folder. That is the root cause of two structurally distinct
+        cases (e.g. ERBB4_3BBT and the APO EGFR_7SI1) producing byte-identical
+        redocking results.
+        """
+
+        validation_directory = (
+            self.project_root
+            / "output"
+            / "validation"
+        )
+
+        if validation_directory.exists():
+
+            shutil.rmtree(
+                validation_directory
+            )
+
     def _archive_validation_output(
         self,
         case_directory,
@@ -660,6 +689,11 @@ class BenchmarkRunner:
             archive_directory = None
 
             try:
+
+                # Isolate this case: wipe the shared validation working tree so
+                # it cannot inherit a previous case's redocking evidence (the
+                # cause of byte-identical benchmark outputs across cases).
+                self._reset_shared_validation_output()
 
                 case_config = deepcopy(
                     self.config

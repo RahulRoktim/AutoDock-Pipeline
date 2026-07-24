@@ -66,6 +66,16 @@ networkx>=3.5
 psutil>=7.0.0
 
 # ==========================================
+# Optional research-grade extras
+# Guarded stages auto-skip if these are absent; install to enable.
+# ==========================================
+
+# posebusters>=0.3.0       # physical pose-validity gate (consensus layer)
+# admet-ai>=1.4.0          # ML ADMET endpoints (hERG/AMES/CYP/DILI/BBB).
+                           # Pulls torch/chemprop and may upgrade rdkit —
+                           # install in a dedicated env if it conflicts.
+
+# ==========================================
 # Testing
 # ==========================================
 

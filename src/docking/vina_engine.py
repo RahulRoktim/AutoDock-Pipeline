@@ -55,13 +55,26 @@ class VinaEngine(BaseDockingEngine):
         self.energy_range = docking["energy_range"]
         self.seed = docking["seed"]
 
-    def build_command(self, receptor, ligand, docking_box, output_pose):
+    def build_command(
+        self, receptor, ligand, docking_box, output_pose,
+        exhaustiveness=None, seed=None
+    ):
         """Return the full Vina argv for one docking run.
 
         Pure and deterministic: given the same inputs it always returns the
         same argument list, and it never touches the filesystem. This is the
         method that guarantees ``--seed`` and the configured sampling
         parameters are always present, so it is the natural unit-test target.
+
+        ``exhaustiveness`` may be overridden (e.g. a reduced value for a
+        timeout-recovery retry on a slow, highly flexible ligand); when None the
+        configured value is used.
+
+        ``seed`` may be overridden to run the SAME ligand under a different RNG
+        seed. This is what the replicate-uncertainty stage uses to sample
+        Vina's stochastic search distribution (score mean +/- 95% CI and rank
+        stability). When None the configured, reproducible seed is used, so
+        every existing caller keeps identical, deterministic behaviour.
         """
         missing = [
             key
@@ -74,6 +87,18 @@ class VinaEngine(BaseDockingEngine):
                 f"{missing}. Received keys: {sorted(docking_box)}"
             )
 
+        effective_exhaustiveness = (
+            self.exhaustiveness
+            if exhaustiveness is None
+            else exhaustiveness
+        )
+
+        effective_seed = (
+            self.seed
+            if seed is None
+            else seed
+        )
+
         return [
             str(self.vina),
             "--receptor", str(receptor),
@@ -85,8 +110,8 @@ class VinaEngine(BaseDockingEngine):
             "--size_y", str(docking_box["size_y"]),
             "--size_z", str(docking_box["size_z"]),
             "--cpu", str(self.cpu),
-            "--seed", str(self.seed),
-            "--exhaustiveness", str(self.exhaustiveness),
+            "--seed", str(effective_seed),
+            "--exhaustiveness", str(effective_exhaustiveness),
             "--num_modes", str(self.num_modes),
             "--energy_range", str(self.energy_range),
             "--out", str(output_pose),

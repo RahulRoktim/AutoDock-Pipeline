@@ -8,18 +8,26 @@ class LigandFetcher:
 
     def __init__(self, config):
 
-        self.config = config
+        self.config = config or {}
 
-        self.compound_list = Path(
-            "data/ligands/compound_list.txt"
+        paths = (
+            self.config.get("paths", {})
+            if isinstance(self.config, dict)
+            else {}
         )
 
-        self.download_directory = Path(
-            "output/cache/pubchem"
+        # Config-driven so --compounds / --ligands / config paths can redirect
+        # these; falls back to the historical defaults when unset.
+        self.compound_list = Path(
+            paths.get("compound_list", "data/ligands/compound_list.txt")
         )
 
         self.output_sdf = Path(
-            "data/ligands/ligands.sdf"
+            paths.get("ligands", "data/ligands/ligands.sdf")
+        )
+
+        self.download_directory = (
+            Path(paths.get("cache", "output/cache")) / "pubchem"
         )
 
         self.client = PubChemClient()

@@ -24,18 +24,37 @@ class PocketDetector:
 
         self.project_root = Path.cwd().resolve()
 
-        self.receptor = Path(
+        raw_receptor = Path(
             config["paths"]["protein"]
         )
 
-        if not self.receptor.is_absolute():
+        if not raw_receptor.is_absolute():
 
-            self.receptor = (
+            raw_receptor = (
                 self.project_root
-                / self.receptor
+                / raw_receptor
             )
 
-        self.receptor = self.receptor.resolve()
+        raw_receptor = raw_receptor.resolve()
+
+        # Prefer the cleaned, chain-isolated, ligand-free protein written by
+        # ProteinConverter (which runs first). This is what makes
+        # protein.keep_chains actually control the pocket/box for ligand-free
+        # targets - otherwise p2rank runs on the full structure and can still
+        # place the box on a fusion tag or additive. Falls back to the raw
+        # receptor when the cleaned copy is absent.
+        cleaned_receptor = (
+            self.project_root
+            / "output"
+            / "pdbqt"
+            / "receptor_protein_only.pdb"
+        ).resolve()
+
+        self.receptor = (
+            cleaned_receptor
+            if cleaned_receptor.exists()
+            else raw_receptor
+        )
 
         self.output = (
             self.project_root
@@ -356,10 +375,107 @@ class PocketDetector:
                     coordinates.append((x, y, z))
         return coordinates
 
+    # -- co-crystal reference-ligand box (diagnostic fix A) -----------------
+    # Redocking validation already builds its search box from the
+    # crystallographic ligand coordinates (RedockingValidator._calculate_box).
+    # Production screening, however, used the blind P2Rank rank-1 pocket, so the
+    # box that was *validated* by redocking was NOT the box used to *screen*.
+    # For co-crystallised targets, box_mode="reference_ligand" centres the
+    # production box on the same reference-ligand envelope, so redocking
+    # validates the box that screening actually uses.
+
+    def _atom_coordinates_from_pdb(self, pdb_path):
+        """Heavy-atom coordinates parsed from a ligand PDB (ATOM/HETATM)."""
+        coordinates = []
+        with open(pdb_path, "r", encoding="utf-8", errors="ignore") as handle:
+            for line in handle:
+                if not line.startswith(("ATOM  ", "HETATM")):
+                    continue
+                element = line[76:78].strip().upper()
+                if element in ("H", "D"):
+                    continue
+                try:
+                    x = float(line[30:38])
+                    y = float(line[38:46])
+                    z = float(line[46:54])
+                except ValueError:
+                    continue
+                coordinates.append((x, y, z))
+        return coordinates
+
+    def _cocrystal_reference_pdb(self):
+        """Path to the extracted co-crystal reference ligand PDB.
+
+        Reuses the already-extracted reference_ligand.pdb when present (e.g.
+        produced by the pre-screening validation gate); otherwise runs the
+        same target-agnostic detector/extractor used by validation. Returns
+        None for APO structures / when no credible co-crystal ligand exists.
+        """
+        cached = (
+            self.project_root
+            / "output"
+            / "validation"
+            / "redocking"
+            / "reference_ligand.pdb"
+        )
+        if cached.is_file() and cached.stat().st_size > 0:
+            return cached
+
+        try:
+            from src.validation.cocrystal_detector import CocrystalDetector
+            from src.validation.cocrystal_extractor import CocrystalExtractor
+        except Exception:
+            return None
+
+        try:
+            detection = CocrystalDetector(self.receptor, self.config).run()
+            extraction = CocrystalExtractor(
+                self.receptor, detection, self.config
+            ).run()
+        except Exception as error:
+            print(f"[box] co-crystal extraction unavailable: {error}")
+            return None
+
+        reference = extraction.get("reference_ligand_file")
+        if reference and Path(reference).is_file():
+            return Path(reference)
+        return None
+
+    def _reference_ligand_box(self, docking_cfg):
+        """Docking box centred on the co-crystal reference-ligand envelope."""
+        reference_pdb = self._cocrystal_reference_pdb()
+        if reference_pdb is None:
+            return None
+
+        coordinates = self._atom_coordinates_from_pdb(reference_pdb)
+        if len(coordinates) < 3:
+            return None
+
+        box = self.box_from_coordinates(
+            coordinates,
+            padding=float(docking_cfg.get("box_padding", 5.0)),
+            min_size=float(docking_cfg.get("box_min", 16.0)),
+            max_size=float(docking_cfg.get("box_max", 30.0)),
+        )
+        box["box_source"] = "cocrystal_reference_ligand"
+        return box
+
     def _resolve_box(self, pocket):
-        """Return the docking box: adaptive from pocket residues, else fixed cube."""
+        """Return the docking box: reference-ligand, adaptive, or fixed cube."""
         docking_cfg = self.config.get("docking", {}) or {}
         mode = str(docking_cfg.get("box_mode", "adaptive")).lower()
+
+        if mode in ("reference_ligand", "cocrystal"):
+            reference_box = self._reference_ligand_box(docking_cfg)
+            if reference_box is not None:
+                return reference_box
+            print(
+                "[box] box_mode=reference_ligand requested, but no credible "
+                "co-crystal ligand was found; falling back to the P2Rank "
+                "pocket box."
+            )
+            mode = "adaptive"
+
         fixed_size = float(docking_cfg.get("box_size", 25.0))
 
         fallback = {
@@ -389,7 +505,50 @@ class PocketDetector:
         box["box_source"] = "p2rank_pocket_residues"
         return box
 
+    @staticmethod
+    def _manual_box(center, docking_cfg):
+        """Explicit user-defined box (highest priority; skips auto-detection).
+
+        For any target where you know the site - or where auto-detection is
+        fooled (fusion tags, crystallisation additives, multi-domain complexes)
+        - set docking.box_center: [x, y, z]. Fully deterministic/reproducible.
+        """
+        if isinstance(center, dict):
+            cx, cy, cz = center.get("x"), center.get("y"), center.get("z")
+        else:
+            cx, cy, cz = center[0], center[1], center[2]
+        size = float(docking_cfg.get("box_size", 25.0))
+        return {
+            "center_x": round(float(cx), 3),
+            "center_y": round(float(cy), 3),
+            "center_z": round(float(cz), 3),
+            "size_x": float(docking_cfg.get("box_size_x", size)),
+            "size_y": float(docking_cfg.get("box_size_y", size)),
+            "size_z": float(docking_cfg.get("box_size_z", size)),
+            "box_source": "manual_box_center",
+        }
+
     def run(self):
+
+        docking_cfg = self.config.get("docking", {}) or {}
+        manual_center = docking_cfg.get("box_center")
+        if manual_center:
+            docking_box = self._manual_box(manual_center, docking_cfg)
+            print()
+            print("=" * 60)
+            print("Manual Docking Box (auto-detection skipped)")
+            print("=" * 60)
+            print(f"Center X : {docking_box['center_x']}")
+            print(f"Center Y : {docking_box['center_y']}")
+            print(f"Center Z : {docking_box['center_z']}")
+            print(
+                "Box Size : "
+                f"{docking_box['size_x']} x {docking_box['size_y']} x "
+                f"{docking_box['size_z']}"
+            )
+            print("Box Source: manual_box_center")
+            print("=" * 60)
+            return docking_box
 
         self.run_p2rank()
 

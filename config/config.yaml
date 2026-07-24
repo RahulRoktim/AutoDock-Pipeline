@@ -6,8 +6,10 @@ project:
 
 paths:
 
-  protein: data/proteins/receptor.pdb
-  ligands: data/ligands/ligands.sdf
+  # --- INPUTS (point these at your own target) ---
+  protein: data/proteins/receptor.pdb              # your receptor structure (PDB)
+  ligands: data/ligands/ligands.sdf                # ligand library (docked directly when source=sdf)
+  compound_list: data/ligands/compound_list.txt    # PubChem CIDs fetched when source=pubchem
 
   prepared: output/prepared
   pdbqt: output/pdbqt
@@ -28,8 +30,32 @@ tools:
     receptor_command: mk_prepare_receptor
     ligand_command: mk_prepare_ligand
 
+  # Template-free receptor-prep FALLBACK. Meeko's modern polymer builder can
+  # crash on some structures ("Expected N paddings ... but got M" from
+  # disulfides / modified residues / unusual connectivity). When that happens
+  # the pipeline auto-falls back to one of these to build the receptor PDBQT
+  # instead of losing the whole run. Both are AUTO-DETECTED on PATH; uncomment
+  # and set a path only if installed somewhere unusual. obabel ships with most
+  # docking envs; prepare_receptor comes with ADFRsuite.
+  # OpenBabel lives in a SEPARATE conda env because the base env's Python (3.13)
+  # has no openbabel build. It is invoked via `conda run -n obabel obabel`, so
+  # its env's Python version is irrelevant. Only used if Meeko prep crashes.
+  # Create it once with:  conda create -n obabel -c conda-forge openbabel -y
+  obabel:
+    conda_env: obabel
+  # prepare_receptor:      # ADFRsuite - better AutoDock typing; tried first if set
+  #   executable: C:/Program Files/ADFRsuite/bin/prepare_receptor.exe
+
   p2rank:
     executable: C:/DRUG DESIGN PROJECTS/AutoDock_Pipeline/tools/p2rank/prank.bat
+
+  # Optional rescoring engines for the consensus layer. Leave commented until
+  # the binary is installed; the consensus stage auto-detects and skips any
+  # scorer whose executable is absent (so nothing breaks when they are missing).
+  # smina:
+  #   executable: C:/DRUG DESIGN PROJECTS/AutoDock_Pipeline/tools/smina/smina.exe
+  # gnina:
+  #   executable: C:/DRUG DESIGN PROJECTS/AutoDock_Pipeline/tools/gnina/gnina
 
 protein:
 
@@ -37,6 +63,23 @@ protein:
   remove_water: true
   allow_bad_residues: true
   default_altloc: null
+
+  # Strip the co-crystal ligand / heteroatoms before building the docking
+  # receptor (diagnostic fix E). If left in, the ligand ends up inside the
+  # receptor PDBQT and physically blocks the binding pocket, forcing every dock
+  # (including the redocking control) into leftover surface space. Keeps all
+  # protein atoms; removes HETATM groups EXCEPT any listed in keep_hetero.
+  strip_hetero: true
+  keep_hetero: [ZN]    # keep structural/catalytic zinc (safe: no effect if absent).
+                       # add MG, MN, FE, CA, HEM etc. for other metalloenzymes.
+
+  # Chain isolation - TARGET-SPECIFIC. Keep ONLY these chains and drop the rest,
+  # so docking targets the intended protein, not a fusion tag / chaperone /
+  # binding partner. Currently set for HPV16 E6 in 4XR8 (chains F, H).
+  # UPDATE this when you change target (or set [] to keep all chains).
+  # Safety net: if none of these chains exist in the loaded structure, the
+  # pipeline keeps ALL chains and warns, so a leftover value never breaks a run.
+  keep_chains: [F, H]
 
   # pKa-aware receptor protonation at physiological pH (audit finding 3.1).
   # Uses PDB2PQR + PROPKA; degrades gracefully to the raw structure if PDB2PQR
@@ -49,7 +92,10 @@ protein:
 
 ligands:
 
-  source: sdf
+  # How ligands are supplied:
+  #   pubchem = download the CIDs in paths.compound_list into ligands.sdf
+  #   sdf     = use paths.ligands as-is (your own SDF); do NOT fetch or overwrite it
+  source: pubchem
   prepare: true
 
   # Research-grade ligand treatment (audit finding 3.1). Standardize to the
@@ -87,15 +133,84 @@ docking:
 
   seed: 42
 
-  # Search box (audit finding C2). "adaptive" derives the box from the P2Rank
-  # pocket residues (bounding box + padding, clamped to [box_min, box_max]);
-  # "fixed" uses a box_size cube centered on the pocket. Adaptive keeps the box
-  # tight to the actual pocket instead of an arbitrary oversized cube.
-  box_mode: adaptive
-  box_padding: 5.0     # Angstrom added around the pocket residue envelope
+  # Search box (audit finding C2 + diagnostic fix A). Modes:
+  #   adaptive         - box from the P2Rank pocket residue envelope
+  #                      (bounding box + padding, clamped to [box_min, box_max]).
+  #   fixed            - a box_size cube centered on the P2Rank pocket.
+  #   reference_ligand - box centered on the CO-CRYSTAL ligand envelope (same
+  #                      geometry redocking validates). Strongly preferred for
+  #                      co-crystallised targets: it makes the box that is
+  #                      *validated* by redocking the box that *screening* uses,
+  #                      instead of a blind P2Rank "megapocket". Falls back to
+  #                      adaptive automatically when no co-crystal ligand exists.
+  # Default is reference_ligand: correct-by-default aiming (auto-fallback to the
+  # P2Rank pocket for apo / novel targets with no co-crystal ligand).
+  box_mode: reference_ligand
+  box_padding: 5.0     # Angstrom added around the pocket/ligand envelope
   box_min: 16.0        # Angstrom floor per axis
   box_max: 30.0        # Angstrom cap per axis
   box_size: 25.0       # Angstrom cube used only when box_mode = fixed
+
+  # Manual box override (HIGHEST priority). Set an explicit centre to skip ALL
+  # auto-detection - the definitive fix when p2rank / co-crystal detection would
+  # pick the wrong site (fusion tags, additives, multi-domain complexes). Use
+  # box_size (cube) or box_size_x/y/z. Fully deterministic and reproducible.
+  #   box_center: [-25.3, -26.9, -13.1]
+  box_center: null
+
+  # "Dock anything" timeout recovery. A ligand that exceeds timeout_seconds at
+  # full exhaustiveness is retried once at reduced exhaustiveness with an
+  # extended timeout, so slow/flexible ligands (e.g. macrocycles) are docked
+  # rather than dropped. Recovered ligands are recorded in docking_summary.json.
+  timeout_retry: true
+  timeout_retry_exhaustiveness: 8    # exhaustiveness used for the retry
+  timeout_retry_multiplier: 2.0      # retry timeout = timeout_seconds * this
+
+  # --- Replicate uncertainty quantification (research-grade robustness) ---
+  # A single Vina run at one seed is a point estimate; changing the seed can
+  # change the score AND the rank. This re-docks the top-K ligands under N
+  # seeds and reports score mean +/- 95% CI, rank stability, and a high/low
+  # rank-confidence verdict (Kendall's W for the whole set). It answers the
+  # reviewer question "is this rank real or seed noise?".
+  #   replicates: 1  -> OFF (single-seed, byte-for-byte unchanged). DEFAULT.
+  #   replicates: 5  -> sample 5 seeds; cost ~ replicate_top_k * 5 extra docks.
+  # Only the top-K by score are repeated, so the cost is bounded, not O(library).
+  replicates: 1
+  replicate_top_k: 10                # how many of the best ligands to repeat
+  replicate_exhaustiveness: null     # null = use docking.exhaustiveness (correct);
+                                     # set lower (e.g. 8) for a faster estimate
+  # replicate_seeds: [42, 43, 44, 45, 46]   # optional explicit seeds; else base+i
+  ci_halfwidth_threshold: 0.5        # kcal/mol; wider 95% CI  => "low" score confidence
+  rank_std_threshold: 0.75           # rank sigma across seeds => "low" rank confidence
+
+validation:
+
+  # Pre-screening redocking gate (diagnostic fix B). Runs crystallographic
+  # redocking BEFORE docking the library and uses it to gate the run. Redocking
+  # is the ground-truth control: if the protocol cannot reproduce the known
+  # crystal pose, library rankings are not interpretable.
+  #   pre_screen_gate: false -> legacy behaviour (validation still runs, at the
+  #                             end, as a warning only).
+  #   pre_screen_gate: true  -> validate up front; enforcement decides the action.
+  # Default true: every screen is validated up front, so a broken setup can
+  # never silently masquerade as a successful run. enforcement=warn keeps runs
+  # unattended-safe (logs and continues); set strict to abort on failure.
+  pre_screen_gate: true
+  enforcement: warn              # warn = log & continue on failure; strict = abort
+  rmsd_threshold_angstrom: 2.0   # informational; pass/fail is set by the RMSD validator
+
+  # Redocking search-box geometry (defaults 8.0 / 18.0). A tighter box gives
+  # Vina less room to drift to a decoy sub-site - a defensible lever toward a
+  # top-ranked (not merely sampled) sub-2 A redocking pose. Try 5.0 / 14.0 if
+  # redocking passes on sampling but not top-rank.
+  redocking_box_padding: 8.0
+  redocking_box_min: 18.0
+
+  # Reference-ligand auto-detection: never treat crystallisation additives,
+  # buffers, ions or sugars (e.g. glucose in an MBP tag) as the "drug" ligand.
+  # Extend or override the built-in ignore-list here.
+  ligand_ignore_extra: []   # extra 3-letter PDB codes to always ignore
+  ligand_allow: []          # force-allow a code (e.g. a genuine sugar substrate)
 
 parallel:
 
@@ -111,6 +226,56 @@ analysis:
 
   interaction_analysis: true
 
+admet:
+
+  # Target-agnostic ADMET / drug-likeness profiling of the ligand library.
+  # Writes output/reports/admet_report.csv. Drug-likeness rules and structural
+  # alerts are RDKit-only (always available); the ML endpoint panel via ADMET-AI
+  # is optional and auto-skipped if not installed.
+  enabled: true
+  rules: [lipinski, veber, egan, ghose, muegge]
+  structural_alerts: [PAINS, BRENK, NIH]   # PAINS matters for natural-product libraries
+  admet_ai: true    # ADMET-AI ML endpoints (hERG, AMES, CYP, BBB, solubility, ...) if installed
+
+rescoring:
+
+  # Additive consensus rescoring layer. Never replaces the Vina ranking; it
+  # writes an extra output/reports/consensus_report.csv. Safe to leave enabled:
+  # with only Vina available the consensus equals the Vina ranking (a no-op).
+  enabled: true
+
+  # Scorers to try. Vina is always used. 'vinardo' rescores with a different
+  # function using the SAME vina.exe (zero install; needs Vina >= 1.2).
+  # smina/gnina are used only if their tools.* executable is set and present.
+  # Any scorer that isn't available is auto-skipped.
+  methods: [vina, vinardo, gnina, smina]
+
+  consensus: ecr           # ecr (Exponential Consensus Ranking) or average_rank
+  sigma_fraction: 0.1      # ECR sigma = max(5, sigma_fraction * N)
+  vinardo_scoring: vinardo # scoring function for the same-binary rescorer
+
+  smina_scoring: vinardo   # alternate scoring function for smina rescoring
+  gnina_metric: cnnaffinity  # gnina CNN metric (negated internally: lower=better)
+  gnina_cnn_scoring: rescore
+
+  # Physical-validity gate (PoseBusters). Flags impossible poses; set
+  # drop_invalid: true to exclude them from the consensus ranking. Requires the
+  # optional 'posebusters' package; degrades to "skipped" if absent.
+  posebusters: true
+  drop_invalid: false
+
+enrichment:
+
+  # Retrospective enrichment validation (run separately: python validate_enrichment.py).
+  # Docks known actives + property-matched decoys through the same protocol and
+  # reports ROC-AUC, EF (1/5/10%) and BEDROC - the evidence a screen actually
+  # separates binders from non-binders. Leave actives/decoys unset to skip.
+  #   actives: known binders  (SDF, or 'SMILES name' per line in .smi/.txt)
+  #   decoys:  presumed-inactive, property-matched molecules (DUD-E/DeepCoy/ZINC)
+  actives: null
+  decoys: null
+  fractions: [0.01, 0.05, 0.10]   # EF cut-offs
+
 reporting:
 
   excel: true
@@ -120,6 +285,16 @@ reporting:
   json: true
 
   html: true
+
+  # Single interpreted PDF that merges every output and auto-interprets it
+  # (MD-readiness tiers, best-candidate recommendation, validation meaning,
+  # pocket caveats). Written to output/reports/Campaign_Report.pdf.
+  campaign_pdf: true
+
+  # Reproducibility manifest (versions, seeds, config + input SHA-256 hashes,
+  # platform, git commit). Written to output/reports/provenance_manifest.json
+  # and .txt. Cheap FAIR-data insurance; leave on.
+  provenance: true
 
 logging:
 

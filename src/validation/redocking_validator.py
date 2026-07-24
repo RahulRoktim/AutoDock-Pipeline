@@ -94,14 +94,31 @@ class RedockingValidator:
             self.receptor_pdbqt.resolve()
         )
 
+        validation_cfg = (
+            self.config.get("validation", {}) or {}
+        )
+
         if box_padding is None:
 
-            box_padding = (
-                self.DEFAULT_BOX_PADDING
+            box_padding = float(
+                validation_cfg.get(
+                    "redocking_box_padding",
+                    self.DEFAULT_BOX_PADDING,
+                )
             )
 
         self.box_padding = float(
             box_padding
+        )
+
+        # Configurable box floor (was the hardcoded MINIMUM_BOX_SIZE). A tighter
+        # floor gives Vina less room to drift to a decoy sub-site, a defensible
+        # lever toward a top-ranked (not just sampled) sub-2 A redocking pose.
+        self.min_box_size = float(
+            validation_cfg.get(
+                "redocking_box_min",
+                self.MINIMUM_BOX_SIZE,
+            )
         )
 
         self.output_dir = (
@@ -478,19 +495,19 @@ class RedockingValidator:
         size_x = max(
             span_x
             + self.box_padding,
-            self.MINIMUM_BOX_SIZE,
+            self.min_box_size,
         )
 
         size_y = max(
             span_y
             + self.box_padding,
-            self.MINIMUM_BOX_SIZE,
+            self.min_box_size,
         )
 
         size_z = max(
             span_z
             + self.box_padding,
-            self.MINIMUM_BOX_SIZE,
+            self.min_box_size,
         )
 
         return {
@@ -542,7 +559,7 @@ class RedockingValidator:
             "padding":
                 self.box_padding,
             "minimum_box_size":
-                self.MINIMUM_BOX_SIZE,
+                self.min_box_size,
             "box_source":
                 (
                     "crystallographic reference "
