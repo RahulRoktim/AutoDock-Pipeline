@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use this software in your research, please cite it as below."
+type: software
+title: "AutoDock Pipeline"
+abstract: >-
+  Automated, pocket-guided structure-based virtual screening: receptor and ligand preparation, binding-site prediction, batch AutoDock Vina docking, multi-engine rescoring and consensus, pose validation, interaction profiling and automated campaign reporting.
+authors:
+  - given-names: "Rahul Reza"
+    family-names: "Roktim"
+    affiliation: "Department of Pharmacy, Daffodil International University, Savar, Dhaka, Bangladesh"
+repository-code: "https://github.com/RahulRoktim/AutoDock-Pipeline"
+license: MIT
+version: "1.0.0"
+date-released: "2026-08-21"
+keywords:
+  - molecular docking
+  - virtual screening
+  - AutoDock Vina
+  - structure-based drug design
+  - cheminformatics

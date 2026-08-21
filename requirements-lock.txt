@@ -1,0 +1,41 @@
+# ============================================================
+# AutoDock_Pipeline - verified dependency lock
+# ============================================================
+# These exact versions were installed together and the full test suite
+# passed against them on Python 3.11 (2026-08-21). Use this file to
+# reproduce a published result; use requirements.txt for a fresh install.
+#
+#     pip install -r requirements-lock.txt
+#
+# AutoDock Vina, smina/gnina and p2rank are external binaries, not pip packages.
+# Install them separately and make them reachable on PATH.
+#
+
+biopython==1.88
+dimorphite-dl==2.0.2
+gemmi==0.7.5
+jinja2==3.1.6
+joblib==1.5.3
+matplotlib==3.10.9
+MDAnalysis==2.10.0
+meeko==0.7.1
+networkx==3.6.1
+numpy==2.4.4
+openpyxl==3.1.5
+pandas==3.0.2
+pdb2pqr==3.7.1
+plotly==6.9.0
+posebusters==0.6.5
+prolif==2.2.1
+propka==3.5.1
+psutil==7.2.2
+pubchempy==1.0.5
+pytest==9.1.1
+pyyaml==6.0.3
+rdkit==2025.9.6
+reportlab==4.4.10
+requests==2.33.1
+scikit-learn==1.8.0
+scipy==1.17.1
+tqdm==4.70.0
+xlsxwriter==3.2.9
