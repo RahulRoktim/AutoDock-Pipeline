@@ -21,6 +21,12 @@ Two aggregation methods are provided:
 Scoring convention: every input score is "lower is better" (kcal/mol-like).
 Missing scores (None) are ranked last within their method, so a pose that a
 given scorer could not evaluate is penalised but never crashes the aggregation.
+
+Ties receive averaged ranks, so consensus scores are independent of the order
+rows were supplied. Entries that end up with an identical consensus score keep
+their input order relative to one another (Python's sort is stable); if you
+need a total order that is stable across reorderings, sort the input by a
+compound identifier before calling.
 """
 
 from __future__ import annotations
@@ -57,8 +63,9 @@ class ConsensusRanker:
     def _method_ranks(entries, score_key):
         """Rank entries by one score column (lower score = better = rank 1).
 
-        None scores are ordered last. Returns a list of integer ranks aligned
-        with ``entries``.
+        None scores are ordered last. Tied scores receive the average of the
+        ranks they span, so the ranking does not depend on input order.
+        Returns a list of ranks aligned with ``entries``.
         """
         count = len(entries)
         order = sorted(
@@ -72,9 +79,28 @@ class ConsensusRanker:
                 ),
             ),
         )
-        ranks = [0] * count
-        for position, index in enumerate(order, start=1):
-            ranks[index] = position
+        ranks = [0.0] * count
+        position = 0
+        while position < count:
+            end = position
+            while (
+                end + 1 < count
+                and entries[order[end + 1]].get(score_key)
+                == entries[order[position]].get(score_key)
+            ):
+                end += 1
+
+            # Tied scores share the average of the ranks they span. Assigning
+            # sequential ranks instead would make the result depend on the
+            # order rows happened to arrive: the same compounds fed in a
+            # different order would produce a different consensus score, and
+            # for a screen reporting scores to one decimal place ties are
+            # common rather than exotic.
+            average = ((position + 1) + (end + 1)) / 2.0
+            for k in range(position, end + 1):
+                ranks[order[k]] = average
+            position = end + 1
+
         return ranks
 
     def rank(self, entries, score_keys):
@@ -106,6 +132,11 @@ class ConsensusRanker:
         if not usable_keys:
             # Nothing to rank on; leave a defined, honest result.
             for position, entry in enumerate(entries, start=1):
+                # Define rank_<key> even here: downstream readers should get a
+                # defined "unranked" marker rather than a KeyError because a
+                # scorer happened to return nothing for the whole set.
+                for key in score_keys:
+                    entry[f"rank_{key}"] = None
                 entry["consensus_score"] = None
                 entry["consensus_method"] = self.method
                 entry["consensus_rank"] = position
@@ -115,9 +146,11 @@ class ConsensusRanker:
         ranks_by_key = {
             key: self._method_ranks(entries, key) for key in usable_keys
         }
-        for key in usable_keys:
+        for key in score_keys:
             for index, entry in enumerate(entries):
-                entry[f"rank_{key}"] = ranks_by_key[key][index]
+                entry[f"rank_{key}"] = (
+                    ranks_by_key[key][index] if key in ranks_by_key else None
+                )
 
         if self.method == "ecr":
             sigma = max(self.min_sigma, self.sigma_fraction * count)

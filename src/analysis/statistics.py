@@ -2,6 +2,11 @@
 statistics.py
 
 Computes summary statistics for docking results.
+
+Every field is derived from the scores themselves rather than from the order
+rows happen to be in. The constructor is named ``ranked_results`` but nothing
+enforces that the caller sorted them, and a summary whose "best score" and
+"best ligand" refer to different molecules is worse than no summary at all.
 """
 
 from statistics import mean
@@ -28,6 +33,15 @@ class DockingStatistics:
             for result in self.results
 
         ]
+
+        # Sort by score here rather than trusting input order, so best_score,
+        # best_ligand and top5_average can never disagree with one another.
+        by_score = sorted(
+            self.results,
+            key=lambda result: result["affinity"],
+        )
+
+        top5 = by_score[: min(5, len(by_score))]
 
         return {
 
@@ -57,7 +71,7 @@ class DockingStatistics:
                 3,
             ),
 
-            "best_ligand": self.results[0]["ligand"],
+            "best_ligand": by_score[0]["ligand"],
 
             "top5_average": round(
 
@@ -67,12 +81,7 @@ class DockingStatistics:
 
                         result["affinity"]
 
-                        for result in self.results[
-                            : min(
-                                5,
-                                len(self.results),
-                            )
-                        ]
+                        for result in top5
 
                     ]
 

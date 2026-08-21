@@ -29,17 +29,32 @@ class ScoreParser:
 
                 if line.startswith("REMARK VINA RESULT:"):
 
-                    numbers = re.findall(
-                        r"-?\d+\.\d+",
-                        line,
-                    )
+                    # The line is "REMARK VINA RESULT: <affinity> <rmsd_lb>
+                    # <rmsd_ub>". Read the first field after the colon rather
+                    # than the first decimal-looking token anywhere on it: a
+                    # whole-number affinity such as "-9" has no decimal point,
+                    # so the old pattern skipped it and returned the 0.000 in
+                    # the RMSD column instead - a score of 0.0 kcal/mol, which
+                    # reads as "does not bind" and silently drops the compound.
+                    fields = line.split(":", 1)[1].split()
 
-                    if numbers:
+                    for token in fields:
+                        try:
+                            affinity = float(token)
+                        except ValueError:
+                            continue
+                        break
 
-                        affinity = float(
-                            numbers[0]
+                    if affinity is None:
+                        numbers = re.findall(
+                            r"-?\d+(?:\.\d+)?",
+                            line,
                         )
 
+                        if numbers:
+                            affinity = float(numbers[0])
+
+                    if affinity is not None:
                         break
 
         return affinity

@@ -67,11 +67,20 @@ def roc_auc(labels, scores):
 
 
 def enrichment_factor(labels, scores, fraction):
-    """EF at the top ``fraction`` (e.g. 0.01 for EF1%). None if undefined."""
+    """EF at the top ``fraction`` (e.g. 0.01 for EF1%). None if undefined.
+
+    ``fraction`` is a proportion, not a percentage: pass 0.01 for EF1%. Values
+    of 1.0 or greater select the entire list and therefore return 1.0.
+    """
     n, n_active, _ = _validate(labels, scores)
     if n == 0 or n_active == 0 or fraction <= 0:
         return None
-    k = max(1, int(round(fraction * n)))
+    # Clamp to the list length. A caller writing EF at "1%" as fraction=1
+    # instead of 0.01 is an easy slip; without the clamp k exceeds n and the
+    # lookup below raises IndexError from inside a comprehension, which says
+    # nothing about what went wrong. fraction >= 1 now means the whole list,
+    # for which EF is 1.0 by definition.
+    k = min(n, max(1, int(round(fraction * n))))
     order = sorted(range(n), key=lambda i: scores[i])  # best (lowest) first
     actives_in_top = sum(labels[order[i]] for i in range(k))
     return (actives_in_top / k) / (n_active / n)
@@ -100,7 +109,14 @@ def bedroc(labels, scores, alpha=20.0):
         ratio * math.sinh(alpha / 2.0)
         / (math.cosh(alpha / 2.0) - math.cosh(alpha / 2.0 - alpha * ratio))
     )
-    return rie * factor + 1.0 / (1.0 - math.exp(alpha * (1.0 - ratio)))
+    value = rie * factor + 1.0 / (1.0 - math.exp(alpha * (1.0 - ratio)))
+
+    # BEDROC is provably bounded by [0, 1], but the closed form sums many
+    # exponentials and a perfect or worst-case ranking lands a few ulps outside
+    # it (1.0000000000000013 for a perfect set). Clamp so the function honours
+    # the range it documents rather than printing an impossible metric into a
+    # report; the excursion is float error, not signal.
+    return min(1.0, max(0.0, value))
 
 
 def evaluate(labels, scores, fractions=(0.01, 0.05, 0.10), alpha=20.0):
